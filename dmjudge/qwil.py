@@ -1,0 +1,81 @@
+"""판정 결과창 (수정판에서 추가한 기능, 원본 DmJudge에는 없음)
+
+곡이 끝나면 그 곡의 노트별 오차를 result_view/latest.js 로 쓴다. result_view/index.html 을 브라우저에 한 번 열어 두면
+2초마다 이 파일을 다시 읽어 새 곡으로 바뀐다. 창을 앞으로 띄우지 않으므로 게임 포커스를 뺏지 않는다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+
+from .config import app_dir
+
+KEEP = 30
+
+
+def folder():
+    return os.path.join(app_dir(), "result_view")
+
+
+def wrong(ms, game, win, tol=8.0):
+    """게임 결과로는 나올 수 없는 측정값의 번호들 (키 입력이 엉뚱한 노트와 짝지어진 것).
+    100% 밖 노트를 나쁜 순서로 게임 판정과 하나씩 맞대어, 그 판정의 가장 먼 오차보다 tol(ms) 넘게 벗어난 것만 고른다.
+    게임이 준 판정으로 설명되는 큰 실수는 남긴다. BREAK는 친 노트가 아니라서 세지 않는다"""
+    if not game or len(game) not in (3, 12):
+        return set()
+    step = win * 0.4                                     # 한 단계 폭 (analysis.grade_levels와 같음)
+    if len(game) == 12:
+        far = [win + k * step for k in range(10, 0, -1) for _ in range(int(game[k]))]
+    else:                                                # 오픈매치·미션: 1~90%가 한 칸이라 가장 먼 1%까지 허락
+        far = [win + 10 * step] * int(game[1])
+    bad = set()
+    for i in sorted(range(len(ms)), key=lambda i: -abs(ms[i])):
+        if abs(ms[i]) <= (far[0] if far else win) + tol:
+            if not far:
+                break
+            far.pop(0)
+        else:
+            bad.add(i)
+    return bad
+
+
+def song(rec):
+    """results.json의 곡 기록 → 결과창 자료. 오차는 판정 기준(- 빠름, + 느림)"""
+    c = float(rec.get("calib", 0.0))
+    ms = [round(float(e) + c, 2) for e in rec["e0"]]
+    tn = rec.get("tn")
+    if not isinstance(tn, list) or len(tn) != len(ms):
+        tn = None                                        # 결과창을 붙이기 전에 친 곡: 시각이 없음
+    win = float(rec.get("win", 125.0 / 3.0))
+    bad = wrong(ms, rec.get("game"), win)
+    if bad:
+        ms = [x for i, x in enumerate(ms) if i not in bad]
+        tn = tn and [x for i, x in enumerate(tn) if i not in bad]
+    return {"id": rec.get("ts") or rec.get("when"), "when": rec.get("when", ""), "mode": rec.get("mode", ""),
+            "gmode": rec.get("gmode", ""), "title": rec.get("title") or "", "diff": rec.get("diff") or "", "judge": rec.get("judge", "normal"), "win": win, "drop": len(bad),
+            "game": rec.get("game"), "score": rec.get("score"), "t": tn, "ms": ms}
+
+
+def publish(results):
+    """최근 곡들을 결과창 파일로 씀"""
+    d = folder()
+    os.makedirs(d, exist_ok=True)
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwil.html")
+    shutil.copyfile(src, os.path.join(d, "index.html"))
+    songs = [song(r) for r in results[-KEEP:] if r.get("e0")]
+    p = os.path.join(d, "latest.js")
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        f.write("dmResult(" + json.dumps(songs, ensure_ascii=False) + ");\n")
+    os.replace(p + ".tmp", p)
+    return os.path.join(d, "index.html")
+
+
+def open_view(results):
+    p = publish(results)
+    try:
+        os.startfile(p)                                  # 주소(file://)로 열면 한글 폴더에서 실패해 기본 브라우저 대신 엣지로 열림
+    except OSError:
+        import pathlib
+        import webbrowser
+        webbrowser.open(pathlib.Path(p).as_uri())
