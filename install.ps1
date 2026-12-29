@@ -111,7 +111,7 @@ try {
     $lnk.TargetPath = $venvPyw
     $lnk.Arguments = '"' + (Join-Path $root 'main.py') + '"'
     $lnk.WorkingDirectory = $root
-    $lnk.Description = '디맥냥이 (OBS판)'
+    $lnk.Description = 'OBS-디맥냥이'
     $lnk.Save()
     Say '      바탕화면에 "DmJudge OBS" 바로가기를 만들었어요' 'Green'
 } catch {
