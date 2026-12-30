@@ -1,13 +1,21 @@
 {
- "version": "0.9.9",
+ "version": "0.9.10",
  "notes": [
-  "노트나 키를 제대로 못 읽은 판은 왜 그런지, 어느 줄인지 알려 드려요.",
-  "8B 트리거 키가 안 맞을 때도 트리거 키를 확인하라고 알려 줘요.",
-  "문제가 계속되면 [의견 보내기]에서 오류 기록을 같이 보내 주세요. 원인을 찾는 데 도움이 돼요.",
-  "새 버전 파일을 받다가 막히면 다른 길로 다시 받아요.",
-  "다른 프로그램의 알림이 결과 화면의 곡 이름을 가려도 읽어요."
+  "이전 버전을 쓰고 있으면 창 한가운데에 현재 버전과 최신 버전을 보여 줘요.",
+  "[업데이트하기]를 누르면 바로 받아요. 치는 중에는 뜨지 않아요."
  ],
  "log": [
+  {
+   "v": "0.9.10",
+   "ko": [
+    "이전 버전을 쓰고 있으면 창 한가운데에 현재 버전과 최신 버전을 보여 줘요.",
+    "[업데이트하기]를 누르면 바로 받아요. 치는 중에는 뜨지 않아요."
+   ],
+   "en": [
+    "If you're on an older version, a popup shows your version and the latest one.",
+    "Press [Update] to get it right away. It never appears while you're playing."
+   ]
+  },
   {
    "v": "0.9.9",
    "ko": [
@@ -98,15 +106,15 @@
    ]
   }
  ],
- "bytes": 3418518,
+ "bytes": 3419962,
  "files": {
   "COACH.md": "52a8a48add08258c2e14789918c68727f828339e1baef237dbaf65b60ed76a1f",
   "INSTALL.bat": "a1196986c5a6a39bfdd47aefc798172f759f0ffcd3cfc1c1bcd8b75c5f240b6a",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
-  "MANUAL.txt": "dd57a087eb7d63fc946ece6a40fa163c247da6f17b1a636b7aba06aa440cd6f3",
+  "MANUAL.txt": "5e9b4ef9bd164b796d3a905ff00306eda7b1ea1bb263eb6fee398b120b2442dd",
   "README.en.md": "9bb811a9d2e4d60e00dcd8238f9773da523f1b593da9f46afe352578c50fc14b",
   "README.ja.md": "8aabd659f7dd8105316da88dbe01ea5add8976734b8d4b624f6ee7220e8cdd6b",
-  "README.md": "421c64ad0dae730134281a0a0423573b59a98f5c9c5bf80775e48d44559f83ad",
+  "README.md": "8da33cd23c2e4f566cd2057d6adf19fc57fcde5eb59e302afa98ffc8c425d87f",
   "README.zh-CN.md": "05f3f1199f7511cb1616b960f9d859a8c5c93e1789f6543f31145cbbbb0e0c87",
   "README.zh-TW.md": "f81e3f2ec4d4388dd6e355b14e73984baef81581aabd8af14cf32c5f93c36f23",
   "START.bat": "ac03ee6295be138bcc65df5da64e41265a0de796557d943b25daa8ab67cdefc7",
@@ -128,7 +136,7 @@
   "dmjudge/ind_render.py": "45bef8a5d3ba721dcdfd69d73a7f93740a1064f6929444428ef09ef453b78e62",
   "dmjudge/ind_state.py": "b823e246f502cd16fb0cb7b755ffb5b686c45a77c8d95c84761f66e84c4852b7",
   "dmjudge/keys_win.py": "3fe0cef5d3fed7e5ece134baea639d2cb816fa4dd97f98b0795c2a9ce290b49f",
-  "dmjudge/lang.json": "8ad6049ec3e5274fab462baa77617a7086797f91f9fb4a3107b3058c0b9a1f73",
+  "dmjudge/lang.json": "ee8033c2598036f5f51211386639efa023ef5d303954256c4d7e3c64f40ff582",
   "dmjudge/lang.py": "c7825a6e40959666bbb22c6490b280aa80188b363b0cafb06ca627b85d186672",
   "dmjudge/lang_coach_en.json": "2400f485c7e1061d6db450c290fd561183551bcae37a03c74117c66f63d6c1ce",
   "dmjudge/lang_coach_ja.json": "4c7ea2f6dd660ddaddb70350a060b5bf5eb28f0e605207c9ac0ad33d230803e0",
@@ -146,8 +154,8 @@
   "dmjudge/songs.py": "b8a555eb8208b5b998475f1ff994155ec2eb3dbfe4e79820c591207f87cd6556",
   "dmjudge/tracker.py": "2ff56620c4a140d57f427b435cb51fd80bc0b81b4c61306d978e86d22ff783d5",
   "dmjudge/tutorial.py": "5f2455c101f6f5e13b55b09a85527c9cc2504414030731d27e14d22ff9ad7bc4",
-  "dmjudge/ui.py": "ea1bd22a93f7494d3599d823d5de8e7b07acacc3109c057cabfad7e1d7481b81",
-  "dmjudge/update.py": "6165b335902f0042517e9d13143dfbb4389962514b3333d7ba7b8f72b95dde17",
+  "dmjudge/ui.py": "82f2ce1bf4c2fc54ed5a5eabeb6a0f778ed9186bf7cddef5b48286223028d973",
+  "dmjudge/update.py": "25fabf0ec013da7ed99273d9f4b4f5a4de67550ebd1cfd86ef6bce43d3910eb8",
   "dmjudge/wincap.py": "e242788ba9c10e10c133acde5a87a13acc245040c418beb8f3ae001201c6bde9",
   "install.ps1": "971eb414aed0cfe54d407e97146d219622a94d580cb025266b2116e250baebcf",
   "main.py": "55d0690262406ab1e2c571ebaf09ef0d075beac6c4b2beee3ad21967b26b05e6",
