@@ -37,7 +37,7 @@ def key_name(kid: str) -> str:
     return KEY_NAMES.get(kid, kid)
 
 
-from .gamewin import TITLE as GAME_TITLE      # 제목에 DJMAX가 든 인터넷 창은 게임이 아님
+from .gamewin import is_game      # 제목에 DJMAX가 든 인터넷 창이나 게임 폴더를 연 탐색기는 게임이 아님
 
 
 def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
@@ -105,6 +105,7 @@ def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
     user32.GetForegroundWindow.restype = wt.HWND
     user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
     user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
     user32.GetWindowThreadProcessId.restype = wt.DWORD
 
@@ -130,8 +131,7 @@ def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
                 if allow_pid is not None and pid.value == allow_pid:
                     ok = True
                 else:
-                    n = user32.GetWindowTextW(h, title_buf, 256)
-                    ok = n > 0 and title_buf.value.strip() == GAME_TITLE
+                    ok = is_game(user32, h)
                 if len(fg_cache) > 64:
                     fg_cache.clear()
                 fg_cache[key] = (ok, t)
@@ -154,8 +154,12 @@ def run_key_logger(q, stop_evt=None, focus_only=None, allow_pid=None):
                                        ctypes.byref(size), hdr_size)
             if r != 0xFFFFFFFF and r > 0 and buf.header.dwType == RIM_TYPEKEYBOARD:
                 kb = buf.keyboard
-                if not (kb.Flags & RI_KEY_E1) and kb.MakeCode not in (0, 0xFF):
-                    kid = "%02X" % kb.MakeCode + ("e" if kb.Flags & RI_KEY_E0 else "")
+                code, ext = kb.MakeCode, kb.Flags & RI_KEY_E0
+                if code == 0 and 0 < kb.VKey < 0xFF:   # 키를 바꿔 주는 프로그램(패드 → 키 등)은 자리 번호 없이 보내기도 함: 키 이름으로 자리를 찾음
+                    k_ = user32.MapVirtualKeyW(kb.VKey, 4)
+                    code, ext = k_ & 0xFF, k_ >> 8 == 0xE0
+                if not (kb.Flags & RI_KEY_E1) and code not in (0, 0xFF):
+                    kid = "%02X" % code + ("e" if ext else "")
                     if kid not in ("2Ae", "36e"):          # 가짜 Shift(확장키 보조) 제외
                         is_down = not (kb.Flags & RI_KEY_BREAK)
                         if down_state.get(kid) != is_down:  # 반복 입력 제거
@@ -203,8 +207,9 @@ def key_process_main(q, stop_evt, focus_only=None, allow_pid=None):
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x80)
     except Exception:
         pass
-    from .power import no_throttle
+    from .power import follow_parent, no_throttle
     no_throttle()
+    follow_parent()
     try:
         run_key_logger(q, stop_evt, focus_only, allow_pid)
     except Exception as e:  # pragma: no cover

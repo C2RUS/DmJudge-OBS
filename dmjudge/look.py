@@ -122,9 +122,10 @@ def notes(own):
 class NoteColors(tk.Frame):
     """노트 색 고르기: 지금 색 | 누르면 바로 바뀌는 색들 | [RGB로 고르기]. set(이름, 색 또는 None=처음 색)"""
 
-    def __init__(self, parent, own, save):
+    def __init__(self, parent, own, save, wide=None):
+        """wide(이름, 색): 사이드·트리거 색을 바꿀 때 부름 (노트를 찾는 색과 하나라서 ui.set_wide가 같이 정함)"""
         super().__init__(parent, bg=pal.CARD)
-        self.own, self.save, self.chip, self.code = own, save, {}, {}
+        self.own, self.save, self.wide, self.chip, self.code = own, save, wide, {}, {}
         for i, (k, (name, _)) in enumerate(NOTES.items()):
             tk.Label(self, text=name, bg=pal.CARD, fg=pal.FG, font=(FONT, 10), bd=0, padx=0).grid(row=2 * i, column=0, sticky="w", pady=(6, 0))
             c = self.chip[k] = tk.Label(self, bg=pal.CARD, bd=0, cursor="hand2")
@@ -135,7 +136,7 @@ class NoteColors(tk.Frame):
             Btn(self, "RGB로 고르기", lambda k=k: self.ask(k), padx=10, pady=3).grid(row=2 * i, column=3, sticky="e", pady=(6, 0))
             f = tk.Frame(self, bg=pal.CARD)
             f.grid(row=2 * i + 1, column=0, columnspan=4, sticky="w", pady=(3, 4))
-            for col in PALETTE:
+            for col in PALETTE[1 if k in ("SIDE", "TRIG") else 0:]:           # 사이드·트리거에 흰색은 못 씀 (일반 노트와 같음)
                 b = tk.Label(f, image=pill(self, 24, 24, 6, col, pal.CARD), bg=pal.CARD, bd=0, cursor="hand2")
                 b.pack(side="left", padx=(0, 6))
                 b.bind("<ButtonRelease-1>", lambda e, k=k, col=col: self.set(k, col))
@@ -149,6 +150,8 @@ class NoteColors(tk.Frame):
             self.code[k].configure(text="%s  (%d, %d, %d)" % ((c.upper(),) + tuple(int(x) for x in _rgb(c))))
 
     def set(self, k, col):
+        if col is not None and k in ("SIDE", "TRIG") and self.wide:
+            return self.wide(k, col)
         if col is None:
             self.own.clear()
         else:
@@ -168,10 +171,11 @@ class NoteColors(tk.Frame):
 class Btn(tk.Label):
     """둥근 버튼. tk.Button처럼 만들고 configure로 글·색을 바꿈 (키보드로는 안 눌림: 스페이스는 게임 키)"""
     R = 6
+    last = None                                           # 마지막에 누른 버튼 (말풍선이 나올 자리)
 
     def __init__(self, parent, text="", command=None, **kw):
         self._o = dict(text=text, command=command, bg=pal.BTN, fg=pal.FG, activebackground=None, activeforeground=None,
-                       font=(FONT, 9), padx=10, pady=4, width=0, outer=parent["bg"])
+                       font=(FONT, 9), padx=10, pady=4, width=0, hold=(), outer=parent["bg"])       # hold: 바꿔 쓸 글들. 가장 긴 것에 폭을 맞춰 옆 버튼이 안 밀림
         self._hot = False
         super().__init__(parent, bd=0, padx=0, pady=0, highlightthickness=0, compound="center",
                          cursor=kw.pop("cursor", "hand2"), takefocus=0)
@@ -184,7 +188,10 @@ class Btn(tk.Label):
         kw = dict(cnf or {}, **kw)
         for k in ("relief", "bd", "takefocus", "state"):
             kw.pop(k, None)
+        new = "hold" in kw
         self._o.update({k: kw.pop(k) for k in list(kw) if k in self._o})
+        if new:
+            self._o["hold"] = tuple(self._o["hold"]) + (self._o["text"],)      # 처음 글도 같이 (바뀐 뒤에도 폭 그대로)
         if kw:
             super().configure(**kw)
         self._paint()
@@ -193,7 +200,7 @@ class Btn(tk.Label):
     def _paint(self):
         o = self._o
         f, zero, line = _font(self, o["font"])
-        w = max(f.measure(o["text"]), int(o["width"]) * zero) + 2 * int(o["padx"]) + 4
+        w = max([f.measure(s) for s in (o["text"],) + tuple(o["hold"])] + [int(o["width"]) * zero]) + 2 * int(o["padx"]) + 4
         h = line + 2 * int(o["pady"]) + 4
         on = o["activebackground"] or (pal.OKC_ON if o["bg"] == pal.OKC else pal.BTN_ON)
         fg = (o["activeforeground"] or o["fg"]) if self._hot else o["fg"]
@@ -206,6 +213,7 @@ class Btn(tk.Label):
 
     def _up(self, e):
         if 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height():
+            Btn.last = self
             self.invoke()
 
     def invoke(self):
@@ -213,14 +221,100 @@ class Btn(tk.Label):
             return self._o["command"]()
 
 
-def _switch(widget, on, bg):
+class Stepper(tk.Frame):
+    """숫자 칸: [−] 숫자 [+]. 안의 box는 tk.Spinbox 그대로(범위·형식·글쇠)이고, 작은 화살표만 칸 밖으로 밀어 안 보이게 한다"""
+
+    def __init__(self, parent, width, cmd, **kw):
+        super().__init__(parent, bg=pal.FIELD, highlightthickness=1, highlightbackground=pal.LINE)
+        f, zero, line = _font(self, (FONT, 10))
+        w, h = zero * width + 10, line + 10
+        self._job = None
+        for side, text, way in (("left", "\u2212", "buttondown"), ("right", "+", "buttonup")):
+            b = tk.Label(self, text=text, bg=pal.FIELD, fg=pal.DIM, font=(FONT, 11), width=2, bd=0, padx=2, pady=0, cursor="hand2")
+            b.pack(side=side, fill="y")
+            b.bind("<Enter>", lambda e, b=b: b.configure(bg=pal.BTN, fg=pal.FG))
+            b.bind("<Leave>", lambda e, b=b: b.configure(bg=pal.FIELD, fg=pal.DIM))
+            b.bind("<ButtonPress-1>", lambda e, way=way: self._go(way, 400))
+            b.bind("<ButtonRelease-1>", lambda e: self._stop())
+        clip = tk.Frame(self, bg=pal.FIELD, width=w, height=h)
+        clip.pack(side="left")
+        self.box = tk.Spinbox(clip, width=width, command=cmd, font=(FONT, 10), bg=pal.FIELD, fg=pal.FG, buttonbackground=pal.FIELD,
+                              insertbackground=pal.FG, relief="flat", bd=0, buttonuprelief="flat", buttondownrelief="flat",
+                              highlightthickness=0, justify="center", **kw)
+        self.box.place(x=0, y=0, height=h, width=w + 20)       # 화살표 폭만큼 더 넓게 → 글자는 가운데, 화살표는 잘려서 안 보임
+        x = self._root().__dict__.get("_dm_arrow")             # 화살표 폭은 모든 칸이 같음: 한 번만 잼 (잴 때마다 창 전체 배치를 다시 셈함)
+        if x is None:
+            self.after_idle(self._fit)
+        else:
+            self.box.place_configure(width=w + x)
+        self.box.bind("<Return>", lambda e: cmd())
+        self.box.bind("<FocusOut>", lambda e: (self.configure(highlightbackground=pal.LINE), cmd()))
+        self.box.bind("<FocusIn>", lambda e: self.configure(highlightbackground=pal.OKC))
+
+    def _fit(self):
+        """화살표가 실제로 차지한 폭을 재서 딱 그만큼만 밀어냄"""
+        root = self._root()
+        try:
+            if root.__dict__.get("_dm_arrow") is not None:
+                self.box.place_configure(width=self.box.master.winfo_reqwidth() + root._dm_arrow)
+                return
+            self.update_idletasks()
+            W = self.box.winfo_width()
+            x = W - 1
+            while x > 0 and self.box.identify(x, 6) != "entry":
+                x -= 1
+            if 4 < W - 1 - x < 40:
+                root._dm_arrow = W - 1 - x
+                self.box.place_configure(width=self.box.master.winfo_reqwidth() + W - 1 - x)
+        except tk.TclError:
+            pass
+
+    def _go(self, way, wait):
+        self.box.invoke(way)
+        self._job = self.after(wait, lambda: self._go(way, 70) if mouse_down() else self._stop())     # 뗐다는 신호를 놓쳐도 멈춤
+
+    def _stop(self):
+        if self._job is not None:
+            self.after_cancel(self._job)
+            self._job = None
+
+
+def combo_style(st, root):
+    """고르는 칸: 둥근 네모 + 얇은 꺾쇠 (색 조합마다 그림이 달라 이름도 따로)"""
+    n = "Dm%d" % list(THEMES).index(pal.name)
+
+    def field(line):
+        def make():
+            a, b = _shape(24, 24, 6), _shape(24, 24, 5, 1, 1, 22, 22)
+            return _rgb(pal.CARD) * (1 - a) + (_rgb(line) * (1 - b) + _rgb(pal.FIELD) * b) * a
+        return _cached(root, ("cf", line), make)
+
+    def chevron(col):
+        def make():
+            y, x = np.mgrid[0:10, 0:22] + .5
+            d = np.abs(np.abs(x - 9) + y - 7.5) / 2 ** .5
+            c = (np.clip(1.3 - d, 0, 1) * (np.abs(x - 9) < 5))[..., None]
+            return _rgb(pal.FIELD) * (1 - c) + _rgb(col) * c
+        return _cached(root, ("cv", col), make)
+    try:
+        st.element_create(n + ".field", "image", field(pal.LINE), ("active", field(pal.BTN_ON)), border=7, padding=0, sticky="nswe")
+        st.element_create(n + ".arrow", "image", chevron(pal.DIM), ("active", chevron(pal.FG)), sticky="")
+    except tk.TclError:                                         # 이 색 조합은 이미 만들었음
+        pass
+    st.layout("TCombobox", [(n + ".field", {"sticky": "nswe", "children": [
+        (n + ".arrow", {"side": "right", "sticky": ""}),
+        ("Combobox.padding", {"expand": "1", "sticky": "nswe", "children": [("Combobox.textarea", {"sticky": "nswe"})]})]})])
+
+
+def _switch(widget, on, bg, w=42):
+    """w: 그림 폭 (42 = 오른쪽에 글이 올 틈까지, 34 = 스위치만)"""
     def make():
         a = np.zeros((20, 42, 3)) + _rgb(bg)
         c = _shape(42, 20, 9, 0, 1, 34, 18)
         a = a * (1 - c) + _rgb(pal.OKC if on else pal.KNOB) * c
         c = _shape(42, 20, 6, 19 if on else 3, 4, 12, 12)
-        return a * (1 - c) + _rgb(pal.INK if on else (pal.CARD if pal.light else _mix(pal.FG, pal.DIM, .4))) * c
-    return _cached(widget, ("s", on, bg), make)
+        return (a * (1 - c) + _rgb(pal.INK if on else (pal.CARD if pal.light else _mix(pal.FG, pal.DIM, .4))) * c)[:, :w]
+    return _cached(widget, ("s", on, bg, w), make)
 
 
 def _dot(widget, on, bg):
@@ -253,13 +347,21 @@ def round_card(fr, outer, r=9):
                  highlightthickness=0).place(relx=rx, rely=ry, anchor=an, bordermode="outside")
 
 
+def red_dot(parent, cmd):
+    """새로운 것이 있다는 빨간 점. 놓는 것은 부른 쪽에서"""
+    d = tk.Canvas(parent, width=9, height=9, bg=parent["bg"], highlightthickness=0, bd=0, cursor="hand2")
+    d.create_oval(0, 0, 8, 8, fill="#ff4d4f", outline="#ff4d4f")
+    d.bind("<ButtonRelease-1>", lambda e: cmd())
+    return d
+
+
 class Rail(tk.Frame):
     """왼쪽 메뉴: 그림 + 이름, 고른 곳만 밝게"""
 
     def __init__(self, parent, items, pick):
         super().__init__(parent, bg=pal.FOOT, width=108)
         self.pack_propagate(False)
-        self.cells, self.cur = [], None
+        self.cells, self.cur, self.dots, self.pick = [], None, {}, pick
         for i, (icon, name) in enumerate(items):
             c = tk.Frame(self, bg=pal.FOOT, cursor="hand2")
             c.pack(fill="x", pady=2)
@@ -282,10 +384,21 @@ class Rail(tk.Frame):
         bg = pal.CARD if on else _mix(pal.FOOT, pal.FG, .05) if hot else pal.FOOT
         for w in (c, a, b):
             w.configure(bg=bg)
+        if i in self.dots:
+            self.dots[i].configure(bg=bg)
         off = _mix(pal.DIM, pal.FG, .55)
         a.configure(fg=pal.OKC if on else pal.FG if hot else off)
         b.configure(fg=pal.FG if on or hot else off, font=(FONT, 10, "bold" if on else "normal"))
         bar.configure(bg=pal.OKC if on else bg)
+
+    def dot(self, i, on):
+        """메뉴 이름 옆의 빨간 점: 그 화면에 눌러 볼 것이 있음"""
+        d = self.dots.get(i)
+        if on and d is None:
+            d = self.dots[i] = red_dot(self, lambda: self.pick(i))
+            d.place(in_=self.cells[i][0][1], relx=1.0, x=2, y=0)
+        elif not on and d is not None:
+            self.dots.pop(i).destroy()
 
     def select(self, i):
         old, self.cur = self.cur, i
@@ -318,12 +431,36 @@ def title_bar(top):
         pass
 
 
+def work_area(x, y):
+    """그 점이 있는 모니터에서 작업 표시줄을 뺀 자리 (왼쪽, 위, 오른쪽, 아래). 어느 모니터에도 없으면 None"""
+    import ctypes
+    from ctypes import wintypes as wt
+
+    class MI(ctypes.Structure):
+        _fields_ = [("n", wt.DWORD), ("mon", wt.RECT), ("work", wt.RECT), ("f", wt.DWORD)]
+    try:
+        u = ctypes.WinDLL("user32")                       # 따로 연 것: 다른 곳에서 정한 인자 형식을 안 건드리게
+        u.MonitorFromPoint.argtypes, u.MonitorFromPoint.restype = [wt.POINT, wt.DWORD], wt.HANDLE
+        u.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(MI)]
+        m, i = u.MonitorFromPoint(wt.POINT(int(x), int(y)), 0), MI(n=ctypes.sizeof(MI))
+        if m and u.GetMonitorInfoW(m, ctypes.byref(i)):
+            return i.work.left, i.work.top, i.work.right, i.work.bottom
+    except Exception:
+        pass
+    return None
+
+
+def pop_seam(box, x, down):
+    """말풍선 꼬리와 몸통 사이의 테두리 한 줄을 지워 이어진 것처럼"""
+    tk.Frame(box, bg=pal.CARD, width=17, height=1).place(x=x - 9, rely=0 if down else 1, anchor="nw" if down else "sw", bordermode="outside")
+
+
 def window(top):
     """새 창: 제목 표시줄 색을 맞추고, 내용이 다 놓인 뒤에 보여서 번쩍이지 않게"""
     top.withdraw()
-    top.after_idle(top.deiconify)
     top.update_idletasks()
     title_bar(top)
+    top.after_idle(top.deiconify)                            # update_idletasks보다 먼저 걸면 크기를 정하기 전에 보여, 정한 크기가 버려질 수 있음
 
 
 class Swatch(tk.Label):
@@ -364,3 +501,35 @@ def icon(root):
 
 use(None)
 notes(None)
+
+
+def mouse_down():
+    """왼쪽 버튼이 지금 실제로 눌려 있나 (창에 온 신호가 아니라 마우스 상태)"""
+    import ctypes
+    u = ctypes.windll.user32
+    return bool(u.GetAsyncKeyState(2 if u.GetSystemMetrics(23) else 1) & 0x8000)
+
+
+def safe_spin(root, down=mouse_down):
+    """숫자 칸 화살표: 누르고 있을 때만 계속 바뀌게. Tk는 '뗐다'는 신호가 올 때까지 0.1초마다 바꿔서, 신호를 놓치면
+    한 번 눌러도 끝없이 올라갔음 (2026-12-26: 판정 타이밍 22 → 49). 모든 숫자 칸에 적용됨"""
+    root.tk.createcommand("dm_mouse_down", lambda: "1" if down() else "0")
+    root.tk.eval("""
+        proc ::tk::spinbox::Invoke {w elem} {
+            variable ::tk::Priv
+            if {![winfo exists $w]} { return }
+            if {![dm_mouse_down]} {
+                ::tk::spinbox::ButtonUp $w 0 0
+                set Priv(repeated) 1
+                return
+            }
+            if {![info exists Priv(outsideElement)]} {
+                $w invoke $elem
+                incr Priv(repeated)
+            }
+            set delay [$w cget -repeatinterval]
+            if {$delay > 0} {
+                set Priv(afterId) [after $delay [list ::tk::spinbox::Invoke $w $elem]]
+            }
+        }
+    """)

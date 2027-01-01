@@ -1,6 +1,7 @@
-"""판정 결과창 (수정판에서 추가한 기능, 원본 DmJudge에는 없음)
+"""판정 결과창: 노트별 오차와 STD·AVG를 브라우저로 본다
 
-곡이 끝나면 남긴 곡들의 노트별 오차를 result_view/latest.js 로 쓴다. result_view/index.html 을 브라우저에 한 번 열어 두면
+리듬게임 Qwilight의 결과 화면에서 영감을 받아 직접 만들었다 (Qwilight의 코드나 이미지는 쓰지 않음).
+[결과창 열기]를 한 번이라도 누른 뒤부터, 곡이 끝나면 남긴 곡들의 노트별 오차를 result_view/latest.js 로 쓴다. result_view/index.html 을 브라우저에 한 번 열어 두면
 2초마다 작은 ver.js 만 확인하고, 바뀌었을 때만 latest.js 를 다시 읽는다 (1000곡이면 18MB쯤이라 치는 중에 부담이 되지 않게). 창을 앞으로 띄우지 않으므로 게임 포커스를 뺏지 않는다.
 """
 from __future__ import annotations
@@ -87,7 +88,9 @@ def _put(p, text):
 
 
 def publish_later(results):
-    """곡이 끝났을 때: 창이 멈칫하지 않게 따로 씀. 밀리면 가장 새것만 쓴다"""
+    """곡이 끝났을 때: 창이 멈칫하지 않게 따로 씀. 밀리면 가장 새것만 쓴다. 결과창을 연 적이 없으면 아무것도 안 함"""
+    if not os.path.isdir(folder()):
+        return
     _ASK[0] += 1
     n, rs = _ASK[0], list(results)
 
@@ -125,7 +128,9 @@ def _write(results):
 
 def serve(root, handle, results=None):
     """결과창에서 누른 삭제·되돌리기를 받는 곳. 이 PC(127.0.0.1)에서만 열리고, 주소에 켤 때마다 바뀌는 비밀 글자가 들어 있어
-    다른 웹사이트는 부를 수 없다. handle(부탁)은 메인 스레드에서 부르고, 돌려준 dict를 결과창에 답한다"""
+    다른 웹사이트는 부를 수 없다. 이미 열려 있으면 그대로 둔다. handle(부탁)은 메인 스레드에서 부르고, 돌려준 dict를 결과창에 답한다"""
+    if _ADDR[0]:
+        return None
     from collections import deque
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     path, asks = "/" + secrets.token_urlsafe(18), deque()
@@ -183,7 +188,7 @@ def serve(root, handle, results=None):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     _ADDR[0] = "http://127.0.0.1:%d%s" % (srv.server_address[1], path)
     pump()
-    if results is not None and os.path.isdir(folder()):
+    if results is not None:
         publish_later(results)                           # 열어 둔 결과창에 새 주소를 알림
     return srv
 

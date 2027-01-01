@@ -5,6 +5,7 @@ dist/
 
 # 파이썬 캐시·설치 공간
 .venv/
+runtime/
 __pycache__/
 *.pyc
 
@@ -25,7 +26,5 @@ capture_crash.log
 # 자동 업데이트가 쓰는 폴더
 _update/
 
-# 결과창·오답노트·기록 저장 (개인 기록)
+# 판정 결과창 (개인 기록)
 result_view/
-coach_history.json
-기록/

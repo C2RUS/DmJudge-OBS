@@ -1,6 +1,7 @@
 """키 입력 ↔ 노트 도달 매칭, 통계, 추천 판정값 계산 (플랫폼 독립)."""
 from __future__ import annotations
 
+import threading
 from collections import defaultdict, deque
 
 import numpy as np
@@ -21,6 +22,7 @@ class Matcher:
         self.center = 0.0
         self.fast_win = 42.0
         self.fs = 42.0                      # FAST/SLOW 범위 (판정 기준 ±ms)
+        self.ev_fs = None                   # 글자를 띄울지 볼 범위 (화면 표시용, 기록에는 안 씀). None = fs와 같음
         self.events = []                    # ("fast"/"slow", ch, 발생 시각, 오차)
         self.chatter_ms = chatter_ms
         self.presses = defaultdict(list)    # ch -> [t, used, chatter]
@@ -121,6 +123,7 @@ class Matcher:
         W = self.W
         WE = self.WE
         fs = self.fs
+        ef = fs if self.ev_fs is None else self.ev_fs
         c = self.center
         for ch in list(self.arrivals.keys()):
             arr = self.arrivals[ch]
@@ -156,9 +159,9 @@ class Matcher:
                     best[1] = True
                     self.hits.append((ta, ch, best[0] - ta, conf, a[4]))
                     if conf >= 1.0:
-                        if dd < -fs:
+                        if dd < -ef:
                             self.events.append(("fast", ch, now, dd, a[4]))
-                        elif dd > fs:
+                        elif dd > ef:
                             self.events.append(("slow", ch, now, dd, a[4]))
                     done = i + 1
                     continue
@@ -172,9 +175,9 @@ class Matcher:
                         dd = p[0] - tc
                         self.hits.append((ta, ach, p[0] - ta, conf, a[4]))
                         if conf >= 1.0:
-                            if dd < -fs:
+                            if dd < -ef:
                                 self.events.append(("fast", ach, now, dd, a[4]))
-                            elif dd > fs:
+                            elif dd > ef:
                                 self.events.append(("slow", ach, now, dd, a[4]))
                         done = i + 1
                         continue
@@ -229,7 +232,7 @@ class Matcher:
 # ------------------------------------------------------------ 점수 (게임 판정 단계)
 # 100% 범위 바깥으로 100% 범위의 0.4배(노멀 16.67ms = 1/60초)마다 한 단계씩 90% → 80% … 10% → 1%, 그 밖은 BREAK.
 GRADE_PCT = (100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 1)      # 레벨 0~10, 레벨 11 = BREAK
-GRADE_PTS = (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.0, 0.0)   # 1%는 10점 미만이라 0점으로 셈
+GRADE_PTS = (1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.01, 0.0)   # 1%는 배점의 1%, BREAK만 0점 (게임 결과 화면 85장과 모두 같음)
 MAX_SCORE = 1000000
 BREAK_LV = len(GRADE_PCT)
 
@@ -244,7 +247,7 @@ def grade_levels(j, win: float) -> np.ndarray:
 
 
 def judge_score(j, win: float, n_break: int = 0):
-    """만점 1,000,000점을 노트 수로 나눠 노트 하나의 점수, 판정 %만큼 받음 (1%·BREAK = 0점).
+    """만점 1,000,000점을 노트 수로 나눠 노트 하나의 점수, 판정 %만큼 받음 (BREAK = 0점). 소수점은 다 더한 뒤 버림.
     반환 dict(score 점수, rate 퍼센트, counts 레벨별 개수, n 노트 수) 또는 노트가 없으면 None"""
     lv = grade_levels(j, win)
     counts = np.bincount(lv, minlength=BREAK_LV + 1)
@@ -252,8 +255,13 @@ def judge_score(j, win: float, n_break: int = 0):
     n = int(counts.sum())
     if n == 0:
         return None
-    rate = float((counts * np.array(GRADE_PTS)).sum()) / n
-    return {"score": int(round(MAX_SCORE * rate)), "rate": 100.0 * rate, "counts": counts.tolist(), "n": n}
+    c = counts.tolist()
+    return {"score": _score(c, n), "rate": sum(k * p for k, p in zip(c, GRADE_PCT)) / n, "counts": c, "n": n}
+
+
+def _score(c, n):
+    """개수 → 게임 점수. 소수로 계산하면 드물게 1점 틀려서 정수로만"""
+    return MAX_SCORE // 100 * sum(int(k) * p for k, p in zip(c, GRADE_PCT)) // n
 
 
 def score_from_counts(counts):
@@ -262,8 +270,8 @@ def score_from_counts(counts):
     if len(c) < BREAK_LV + 1 or c.sum() <= 0:
         return None
     n = int(c.sum())
-    rate = float((c * np.array(GRADE_PTS)).sum()) / n
-    return {"score": int(round(MAX_SCORE * rate)), "rate": 100.0 * rate, "counts": [int(x) for x in c], "n": n}
+    c = [int(x) for x in c]
+    return {"score": _score(c, n), "rate": sum(k * p for k, p in zip(c, GRADE_PCT)) / n, "counts": c, "n": n}
 
 
 def judge_probs(e, game, wins):
@@ -310,7 +318,13 @@ def summarize(e: np.ndarray, judge_setting: float, win: float, bias: float = 0.0
     }
     if rec:
         # 계산량 제한: 최근 3000개로 추천값 계산 (화면 반응이 끊기지 않게)
-        res.update(recommend(e[-3000:], win, bias))
+        q = e[-3000:]
+        res.update(recommend(q, win, bias))
+        a = np.abs(q + judge_setting + bias)
+        now = float(judge_score(a, win)["rate"])
+        if judge_setting == int(judge_setting) and res["rate_best"] < now:      # 바꾸면 오히려 떨어진다고 나오면 지금 그대로가 추천
+            res.update(best_setting=int(judge_setting), rate_best=now, in_best=float((a <= win).mean()),
+                       margin_early=float(win + (q + judge_setting + bias).min()), margin_late=float(win - (q + judge_setting + bias).max()))
     return res
 
 
@@ -378,7 +392,7 @@ LADDER_Q = np.linspace(0.0, 1.0, 11)      # 래더: 짝 못 지은 노트 중 �
 
 def _score_ll(e, ex, win, ks, sigma, phi):
     """점수만 아는 곡(래더)의 영점 K별 로그 우도.
-    잃은 점수 D = (1 - 점수/1,000,000) x 노트 수 = 노트마다 (100% - 판정%)의 합 (1%·BREAK는 1).
+    잃은 점수 D = (1 - 점수/1,000,000) x 노트 수 = 노트마다 (100% - 판정%)의 합 (BREAK는 1).
     분석기 오차 + K로 노트마다 판정 단계를 정해 잃은 점수의 기댓값·분산을 구한다(단계 경계 근처는 측정 흔들림만큼 나눔).
     BREAK 개수 b는 게임이 안 알려 준다. 짝 못 지은 노트(N - 본 노트) 중 진짜 BREAK 비율 q도 모르므로 (정말 놓쳤거나, 쳤는데 분석기가 못 봤거나)
     q = 0~1 열한 가지마다 따로 구해 돌려주고, 부르는 쪽이 모든 래더 곡에 같은 q를 쓰며 고르게 평균낸다. b ~ 포아송(lam*N + q*(N - 본 노트)).
@@ -493,15 +507,68 @@ def judge_ll(e, lab, n, wins, lo=-30.0, hi=40.0):
 _CURVES = {}                # 곡 하나의 영점별 곡선. 노트 오차·범위가 똑같은 곡은 다시 계산하지 않음 (곡이 끝나면 새 곡 하나만 계산)
 
 
+_CURVES_MAX = 1000         # 모아 두는 곡(버튼마다 120)이 다 들어가고 남게 (래더는 점수·글자 두 가지)
+_CURVES_FILE = {"path": None, "sig": "", "new": False, "lock": threading.Lock()}
+
+
 def _song_curve(make, e, *key):
-    key = (e.tobytes(),) + key
-    v = _CURVES.get(key)
-    if v is None:
-        v = make()
-        while len(_CURVES) >= 300:               # 모아 두는 곡(120)의 두 배 (래더는 점수·글자 두 가지)
+    import hashlib
+    k = hashlib.sha256(repr((len(e),) + key).encode() + e.tobytes()).hexdigest()
+    with _CURVES_FILE["lock"]:
+        v = _CURVES.pop(k, None)
+        if v is not None:
+            _CURVES[k] = v                       # 방금 쓴 것을 맨 뒤로: 오래 안 쓴 것부터 버림
+            return v
+    v = make()
+    with _CURVES_FILE["lock"]:
+        while len(_CURVES) >= _CURVES_MAX:
             _CURVES.pop(next(iter(_CURVES)), None)
-        _CURVES[key] = v
+        _CURVES[k] = v
+        _CURVES_FILE["new"] = True
     return v
+
+
+def load_curves(path):
+    """지난번에 계산해 둔 곡선을 불러옴: 켤 때마다 모든 곡을 다시 계산하느라 곡이 쌓일수록 늦게 켜지던 것 (105곡이면 약 2초).
+    이 파일(계산식)이 한 글자라도 바뀌었거나 numpy가 다르면 안 쓰고 새로 계산한다. 지워져도 다시 만들어질 뿐인 파일"""
+    import hashlib
+    F = _CURVES_FILE
+    try:
+        with open(__file__, "rb") as f:
+            F["sig"] = hashlib.sha256(f.read()).hexdigest() + " " + np.__version__
+        F["path"] = path
+        with np.load(path, allow_pickle=False) as z:
+            if str(z["sig"]) != F["sig"]:
+                return
+            keys, n, a, b = [str(x) for x in z["keys"]], z["n"], z["a"], z["b"]
+        if not (len(keys) == len(n) == len(b) and int(n.sum()) == len(a)):
+            return
+        at = np.concatenate([[0], np.cumsum(n)])
+        with F["lock"]:
+            for i, k in enumerate(keys):
+                _CURVES.setdefault(k, (a[at[i]:at[i + 1]], b[i]))
+    except Exception:                            # 없거나 깨짐: 새로 계산
+        pass
+
+
+def save_curves():
+    """새로 계산한 곡선이 있으면 저장 (다 쓴 뒤에 이름을 바꿔서, 쓰다 꺼져도 깨진 파일이 남지 않게)"""
+    import os
+    F = _CURVES_FILE
+    with F["lock"]:
+        if not F["path"] or not F["new"]:
+            return
+        F["new"], it = False, list(_CURVES.items())
+    tmp = F["path"] + ".tmp.npz"
+    try:
+        np.savez(tmp, sig=np.array(F["sig"]), keys=np.array([k for k, _ in it]), n=np.array([len(v[0]) for _, v in it]),
+                 a=np.concatenate([v[0] for _, v in it]), b=np.array([v[1] for _, v in it]))
+        os.replace(tmp, F["path"])
+    except Exception:                            # 저장을 못 해도 다음에 켤 때 다시 계산할 뿐
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def fit_zero(songs, win: float = 125.0 / 3.0, lo=-30.0, hi=40.0, prior=None):

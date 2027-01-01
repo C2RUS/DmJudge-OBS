@@ -56,7 +56,7 @@ def install(panels=True, path=STORE, js=JS):
     if e is None:
         ps.append({"content": code, "enabled": True, "id": str(uuid.uuid4()), "name": "dmjudge.js", "path": js})
         j["useCustomJs"] = True
-    elif e.get("content") != code:
+    elif e.get("content") != code or e.get("path") != js:      # 새 폴더로 옮겨 쓰면 파일 자리도 바꿈
         e["content"], e["path"] = code, js
     for tab in ("4key", "5key", "6key", "8key") if panels else ():
         nodes = (scenes.get(tab) or {}).get("nodes") or []

@@ -1,47 +1,252 @@
 {
- "version": "0.7.2",
+ "version": "1.0.0",
+ "base": "1.0.2",
  "notes": [
-  "종을 누르면 [깃허브로 가기]로 직접 받을 수도 있어요",
-  "새 버전이 나오면 오른쪽 위 종으로 알려주고 저절로 업데이트해요"
+  "원본 v1.0.2를 바탕으로 한 수정판이에요.",
+  "초당 캡처에 240과 제한 없음이 있어요."
  ],
- "bytes": 1837447,
+ "log": [
+  {
+   "v": "1.0.2",
+   "ko": [
+    "닮은 곡(4B): 채보 자료에 그래프가 없는 4B 곡을 쳐도 닮은 곡을 찾아 줘요.",
+    "제보받은 4B 채보 4개도 추천에 나와요."
+   ],
+   "en": [
+    "Similar charts now work for 4B charts that have no graph in the chart data.",
+    "4 shared 4B charts were added to the suggestions."
+   ]
+  },
+  {
+   "v": "1.0.1",
+   "ko": [
+    "채보 제보: [의견 보내기]의 [채보 제보하기]로 플레이한 채보의 모양을 보낼 수 있어요.",
+    "버튼을 누를 때만 보내요. 점수, 판정, 누른 키는 보내지 않아요.",
+    "[지난 기록 불러오기]로 저장해 둔 기록의 채보도 모을 수 있어요.",
+    "닮은 곡: 제보받은 채보 63개를 더했고, 이미 친 곡도 표시해서 보여 줘요."
+   ],
+   "en": [
+    "New: share the shape of charts you played with Send charts in Feedback.",
+    "Sent only when you press it. Scores, judgements and key presses are never sent.",
+    "Load past records collects charts from your saved records too.",
+    "Similar charts: 63 shared charts added; charts you already played are marked."
+   ]
+  },
+  {
+   "v": "1.0.0",
+   "ko": [
+    "닮은 곡: 상수 차이 1.1 안에서, 윗줄은 같거나 높은 곡, 아랫줄은 낮은 곡을 보여 줘요.",
+    "외국어로 켠 게임: [설정] Language의 [곡 이름 받기]를 누르면 그 언어의 곡 이름도 알아봐요.",
+    "이름을 받으면 추천곡과 새 기록 파일 이름도 고른 언어로 나와요.",
+    "초당 캡처를 18·36·72·144 중에 골라요. 낮추면 CPU를 덜 쓰지만 노트를 놓칠 수 있어요.",
+    "외국어로 쓸 때 [?] 도움말이 한국어로 나오던 것을 고쳤어요."
+   ],
+   "en": [
+    "Similar charts: constant within 1.1, same or higher on top, lower below.",
+    "Game not in Korean? Press Get song titles in Settings > Language.",
+    "Suggested charts and new record files then use titles in your language.",
+    "Choose captures per second: 18, 36, 72 or 144. Lower uses less CPU but may miss notes.",
+    "Fixed [?] help showing Korean in other languages."
+   ]
+  },
+  {
+   "v": "0.9.12",
+   "ko": [
+    "오답노트 [닮은 곡]: 이 곡과 채보 그래프가 닮은 조금 쉬운 곡을 보여 줘요",
+    "오답노트 [누적 약점]: 여러 곡에서 꾸준히 타이밍이 더 흔들리는 패턴을 보여 줘요",
+    "노트와 사이드 색이 비슷한 스킨에서 없는 사이드를 읽던 것을 줄였어요",
+    "튜토리얼에서 치는 중에 영점 버튼을 누르면 나던 오류를 고쳤어요",
+    "버튼과 판정선을 확인한 뒤에는 쉬어서 치는 중에 하는 일이 줄었어요"
+   ],
+   "en": [
+    "Mistake review [Similar charts]: slightly easier charts with a similar graph",
+    "Mistake review [Long-term weak spots]: patterns where your timing keeps varying more",
+    "Fewer false side notes on skins where notes and side notes have similar colors",
+    "Fixed an error when pressing the offset buttons mid-song in the tutorial",
+    "Less background checking while you play, once buttons and judgement line are confirmed"
+   ]
+  },
+  {
+   "v": "0.9.11",
+   "ko": [
+    "노트 색이 사이드·트리거와 비슷한 스킨에서 없는 노트를 읽던 것을 줄였어요",
+    "알트탭한 뒤 다음 판 앞부분의 노트를 놓치던 것을 고쳤어요",
+    "선곡·결과 화면이나 다른 창을 볼 때 더 가벼워요",
+    "예상 점수를 게임과 똑같이 계산해요",
+    "결과 화면을 못 읽으면 까닭을 알려 드려요"
+   ],
+   "en": [
+    "Fewer false notes with skins whose note colors resemble side/trigger notes",
+    "Fixed missed notes at the start of the next song after Alt+Tab",
+    "Lighter on song select, on results and while using other windows",
+    "Estimated score now matches the game's own calculation",
+    "Tells you why a result screen couldn't be read"
+   ]
+  },
+  {
+   "v": "0.9.10",
+   "ko": [
+    "이전 버전을 쓰고 있으면 창 한가운데에 현재 버전과 최신 버전을 보여 줘요.",
+    "[업데이트하기]를 누르면 바로 받아요. 치는 중에는 뜨지 않아요."
+   ],
+   "en": [
+    "If you're on an older version, a popup shows your version and the latest one.",
+    "Press [Update] to get it right away. It never appears while you're playing."
+   ]
+  },
+  {
+   "v": "0.9.9",
+   "ko": [
+    "노트나 키를 제대로 못 읽은 판은 왜 그런지, 어느 줄인지 알려 드려요.",
+    "8B 트리거 키가 안 맞을 때도 트리거 키를 확인하라고 알려 줘요.",
+    "문제가 계속되면 [의견 보내기]에서 오류 기록을 같이 보내 주세요. 원인을 찾는 데 도움이 돼요.",
+    "새 버전 파일을 받다가 막히면 다른 길로 다시 받아요.",
+    "다른 프로그램의 알림이 결과 화면의 곡 이름을 가려도 읽어요."
+   ],
+   "en": [
+    "When notes or keys can't be read, DmJudge tells you why and in which lane.",
+    "It also tells you to check the trigger keys when they don't match in 8B.",
+    "If a problem continues, send the error log from [Feedback]. It helps find the cause.",
+    "If an update download is blocked, it tries another route.",
+    "Song titles are read even if another program's notification covers them."
+   ]
+  },
+  {
+   "v": "0.9.8",
+   "ko": [
+    "알트탭해서 게임이 가려져도 결과를 읽어요 (최소화는 안 돼요)",
+    "다시 시작한 판이 못 읽은 판으로 남던 것을 고쳤어요",
+    "오픈매치에서 풀콤보한 판과 둘이 친 방의 결과도 읽어요",
+    "곡 흐름 그래프: 노트 하나가 점 하나, 마우스를 올리면 시각과 ms",
+    "친 곡 목록을 이름·버튼·난이도 순서로 볼 수 있어요",
+    "같이 뜨던 검은 명령 창을 없앴어요"
+   ],
+   "en": [
+    "Results are read even when another window covers the game (not when minimized)",
+    "Restarted plays are no longer kept as unread results",
+    "Open Match: full-combo results and two-player rooms are now read",
+    "Song flow graph: one dot per note; hover to see its time and ms",
+    "Sort the played songs list by name, button mode or difficulty",
+    "The black command window no longer appears"
+   ]
+  },
+  {
+   "v": "0.9.7",
+   "ko": [
+    "판정·출력 숫자를 게임 설정과 똑같이 적으라는 안내를 숫자 칸 바로 위에 넣었어요",
+    "추천값이 나오면 넣지 않고도 바로 [다시 재기]를 누를 수 있어요",
+    "추천값을 넣으면 게임에서 바꿀 숫자를 알려 줘요",
+    "귀판정을 잴 때 게임 키음을 끄라고 맨 앞에 알려 줘요",
+    "[판정선] 화면을 정리해 지금 할 일만 노랗게 보여요",
+    "[진단용 화면 저장]을 켰을 때 잠깐 멈추던 렉을 고쳤어요"
+   ],
+   "en": [
+    "A reminder right above the timing boxes to enter exactly what the game shows",
+    "[Measure again] now sits next to the suggested value, before you apply it",
+    "After applying a suggestion, DmJudge shows the numbers to set in the game",
+    "Ear timing now tells you first to turn off the game's key sounds",
+    "Tidier main screen: yellow marks only what to do now",
+    "Fixed brief stutters while diagnostic screen saving was on"
+   ]
+  },
+  {
+   "v": "0.9.6",
+   "ko": [
+    "빠지던 기록: 키 설정이 안 맞는 곡이 말없이 저장되지 않던 것을 고쳤어요.",
+    "실패 안내: 저장, 화면 받기, 키 입력 등이 안 되면 위쪽 빨간 줄로 알려 드려요.",
+    "결과 화면을 못 읽은 판도 노트를 제대로 읽었으면 오답노트 통계에 넣어요.",
+    "[의견 보내기]에서 오류 기록도 같이 보낼 수 있어요. 평소에는 꺼져 있어요.",
+    "키 설정에서 손 그룹 이름을 적고 바로 닫으면 사라지던 것을 고쳤어요."
+   ],
+   "en": [
+    "Fixed songs silently not being saved when the key settings didn't match.",
+    "A red bar now tells you when saving, screen capture or key input fails.",
+    "Plays with an unread result screen now count in review stats if notes were read.",
+    "You can include the error log in [Feedback]. It is off by default.",
+    "Fixed hand group names being lost when closing key settings right away."
+   ]
+  },
+  {
+   "v": "0.9.5",
+   "ko": [
+    "새 곡이 나와 곡 목록이 최신이 아니면 [곡 목록 갱신]에 빨간 점이 떠요.",
+    "새로 설치하면 윈도우 언어로 시작하고, 기록 저장이 처음부터 켜져 있어요.",
+    "여러 버전을 건너뛰었으면 그 사이에 바뀐 것도 모두 보여 줘요.",
+    "켜 둔 동안 새 버전이 또 나오면 말풍선으로 다시 알려 줘요.",
+    "'항상 위에'를 끄면 키 설정·영점 추천·친 곡 지우기 창도 다른 창을 가리지 않아요."
+   ],
+   "en": [
+    "A red dot appears on the song list button when new songs are out.",
+    "New installs start in your Windows language, with record saving on.",
+    "If you skipped versions, you now see everything that changed in between.",
+    "You get a new speech bubble when another version comes out while the app is open.",
+    "With 'always on top' off, the key, sync and delete windows no longer cover other windows."
+   ]
+  }
+ ],
+ "bytes": 3183913,
  "files": {
-  "COACH.md": "37a699e7405657f7d127f9db7857ee183767ca9a306ddbe775559ce59ea39c57",
-  "INSTALL.bat": "c87e3e4f7abbc809cfdb8496c8f36732d0db7f1441d053416b2d40bb8c58970b",
-  "install.ps1": "9f7d6e81203e7534b1cb314146f142cfbe498b57f2dd547a49390c1f5748a151",
+  "COACH.md": "52a8a48add08258c2e14789918c68727f828339e1baef237dbaf65b60ed76a1f",
+  "INSTALL.bat": "6022b6f6e03ecfb1812dece0005dfdd0e51f84e9af74f555b12bfebb8f9a7719",
   "LICENSE": "1dc4079bd1829793a637fd0c2defd96cc651f8318813fabc8dbf32d63c9c0600",
-  "main.py": "2506bedeac89c24b6d01dc2231a6a98cac57c896d47b504a43fdd20f4525a801",
-  "MANUAL.txt": "5e91d516137dcc33ad99e8f0b7c67d25793a125824a6cc96bee0cc160008e582",
-  "README.md": "275fd49700745f51e517c5bca4fb12c5f5ba9a50e692cc643a486dceb52ad6fb",
-  "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
-  "run_dev.bat": "c3c509ca771c01239c2db0188907e723d3db95e3dfbef6ba38de602726c159dc",
-  "START.bat": "d72ef2cbd9c2d220fe96a73edc604a350946abeb8b746e07301621000ac16937",
-  "dmjudge/analysis.py": "069b1c08d8711d666f451243dce1a07627830c9c54847427d2e639b607e99f21",
-  "dmjudge/autoset.py": "986c84f23a20197f4c5a8e491befe56309fb0dc35f4462fb9629069447176960",
-  "dmjudge/calibrate.py": "1a8293b2245ace3b353a9f482fb24c030a5b5bf1298ad1195afa8e371bd6f132",
-  "dmjudge/capture.py": "8fad0de4bc233f04ea4145fcc5a778f75d273b53a3daa61f6039422bb78a9261",
-  "dmjudge/coach.py": "c89c025bda6ab1a7468c7d92f5aa175c01d3d804ad1693e594c798761bd6e4fd",
-  "dmjudge/coach_text.py": "3f7110cf563943869a726c1b15612a9417924c244e48b3e33f223bc7df405096",
-  "dmjudge/config.py": "c72a299470e3e8e2aaf2b22e5efc842be6e58a1adba7d0b6244fd6aaab9571e9",
-  "dmjudge/edition.py": "d651dc5f9e7cec9e156ba003c528ce45f9a15cf36eccfa075bb70ad7202a8093",
-  "dmjudge/gamewin.py": "01407c4260995ba0a5d0e1ed17956fb32fa58218b205a3e2f6e870cbe4076812",
-  "dmjudge/ind_render.py": "863c8bc004f7c5385244c5eeecd496a451a23dca14b1f3b8692c55f470e9bc3c",
-  "dmjudge/ind_state.py": "bf914c681b21ed97cda70f32657556b99a7d419d0a4481eec36e150f50cb13ad",
-  "dmjudge/keys_win.py": "9625db28869d29667f9950dac82ed72d022b173a5c1dc3a87e892ba11452b82a",
-  "dmjudge/look.py": "85db69e15143968ae80c69d7eb1e12bcd908fb29df809f0f1c43b5847d5a326c",
-  "dmjudge/obs_server.py": "4447ab87c6ccdb51b9f62baa18e92826d7535d331a378ff0ae9ea0342e6161e2",
-  "dmjudge/power.py": "2c2c5f83a45777035f137972900bcc2254708d67bc444b96cc05b5abd617b9df",
-  "dmjudge/precise.py": "e6e69868ecb9986a8b55eea18b89b23034218504a97a49689f814b7ee7bd1bca",
-  "dmjudge/record.py": "f5811677fb9100008208c510a43f3e289923c6a4ad7e667c464be75019e2bb35",
-  "dmjudge/replay.py": "b743782d2855ed1f5488b693250f4d0ec5aaf2226106d8dcd3f7888c05d558f5",
-  "dmjudge/result_ocr.py": "b35e8960fe180273c0bcd4c3d9f467c3aeda1303317f6fb5c09cfdc6b06720af",
-  "dmjudge/session.py": "c2cb24871ea748336a9013d58adf27e5095887e8f8c46b4579e5c431e4de82cd",
+  "MANUAL.txt": "346eb298a8743726423446a5869a591d3715a9401d6840f01f8168dfa90c9675",
+  "README.en.md": "21549d1395ffbb87ac9568ca7f3a4ef72d8cd18ff6f7398c290cd1610a449c98",
+  "README.ja.md": "da5e01bbc44b54737969fc1b9ca6d4bfb2274f0a93fc34c071e238d659664892",
+  "README.md": "206cb9ba97ebd8427610b6acb5d4c6d637af2b312c3f20c439e75464bfd55318",
+  "README.zh-CN.md": "a063e4147dfc16d7833118a5c618865d1c8ad0d3d89f67ad3245a1e34ce94fdd",
+  "README.zh-TW.md": "ca389e42539b9fc0a93161d765cc34a07e99d07e61d9cdb653da438043fa3742",
+  "START.bat": "c22ffb16d44908cb8f0f6dc4e926ddab49ea75aa76e0ec351456ecfe2b668d84",
+  "dmjudge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "dmjudge/analysis.py": "e1d10b597dd00db9c4befa0bb28a05882607d00e58d6df88e944984e2804e202",
+  "dmjudge/autocenter.py": "a34fdf30e3369733e59359e5117b122e73f2c8826b85af198d0beb1b295ab3da",
+  "dmjudge/autoset.py": "44818cc2b35b77b5836b36ad8d56a746485157392f25bad7410d182dc4ec0247",
+  "dmjudge/calibrate.py": "207b64088fbe93f299a7e17123bc140401cc79dd67854e7bd9cac665128b0f47",
+  "dmjudge/capture.py": "67b717caa8c1c69ae498481e8e4d2a5d13fa2ac493214daddb7708f82c898f8e",
+  "dmjudge/chartpack.json": "26bd26e362b8e48da789694b412d6a5c70958e141d5bddf650b1521269bb09b7",
+  "dmjudge/coach.py": "655817bb97dd4b93c2591b7f13c602c75455e6fa5a887c2d64f9df8e57a8fbc5",
+  "dmjudge/coach_habit.py": "52ccfb5703e28228f38002c681dbb6b579218735270bf6ccfed1b3011941886d",
+  "dmjudge/coach_lang.py": "751b05ca824186131d60def2d624ab3f74ff8d6a71813709fbc790265143976e",
+  "dmjudge/coach_text.py": "7c0c11fc030c48e20d12bfe8d88b4a6773e4101687ff875220e43baedd084be9",
+  "dmjudge/config.py": "54422d6ab045f195427c8519511cfbd9da99314425e4fe47c6328c3ba0e5044d",
+  "dmjudge/dmnote.py": "b05fd18f680e4d836c5073768792257fe5d4de6241c861477cf1d66010df0964",
+  "dmjudge/edition.py": "08c30e8e82b308522909fb0bfc29d02bf9d9fc2444a7cb5e225e10206329e699",
+  "dmjudge/fade.py": "06793ed4076ec70c8b95e47dda39312f3287760d6bd2619ab316ced1c52f4ca2",
+  "dmjudge/feedback.py": "176c92adfdd10a11acd1fa9a5c305f4eac109492a955269b63d9edfb04ddae49",
+  "dmjudge/gamewin.py": "b6d3c88dbede6f1594c0d08eee0b4800c0df72dab90627cf170e672daf1163a6",
+  "dmjudge/ind_render.py": "01680e3594fabddf8252d302ad71d002e8101c79356b9b7e9e9386850fb764de",
+  "dmjudge/ind_state.py": "b823e246f502cd16fb0cb7b755ffb5b686c45a77c8d95c84761f66e84c4852b7",
+  "dmjudge/judge_line.py": "1e9c51cd70622ab59a08efffc2da65b19f114433fb8d1c57c11de11a474e7b57",
+  "dmjudge/keys_win.py": "3fe0cef5d3fed7e5ece134baea639d2cb816fa4dd97f98b0795c2a9ce290b49f",
+  "dmjudge/lang.json": "9d8124e3f8a521827efd43bff56e074e29dd128d6ff906608542bd52fd856232",
+  "dmjudge/lang.py": "4715f7e6712b195d93fa86d8182e340089398f2115b1d8a56a6119e3aa7400b9",
+  "dmjudge/lang_coach_en.json": "d2c54f9cc2cfaa3b59e2266083e3a571e5046d479dd7d387ca4906c98c46be1b",
+  "dmjudge/lang_coach_ja.json": "14601c61316a524a09c4ec7e9d3f2d44b926adbb97b2ba3d5982bbfb1beaa2e4",
+  "dmjudge/lang_coach_zh.json": "0994b8e0dc3b9b54a2ea8772237a51a3a2731fbbb18a3c41de22b33ab720d3fd",
+  "dmjudge/lang_coach_zht.json": "8a024e475bb09cbc15fe89839f392d818a3f332df75608628a3d7059013bf200",
+  "dmjudge/lobby.py": "748abec533d736f2602b78b7261f171ad78e1ffcbd12910e67603a9f99627c4e",
+  "dmjudge/look.py": "7ddea4cd56ddf16c273438c10184d3aaed92a6df575d10e5d48d58a6ce7c1532",
+  "dmjudge/obs_server.py": "355c2fbb45b9f763588779220e6c5e6bc94270e761ce97e275d2c9c00e0c3f66",
+  "dmjudge/power.py": "d00dbf5a6e539a6bad06cd87e305249f74187b0bd85b25eff7e19b894ba29394",
+  "dmjudge/precise.py": "7dc627b001959242c305190c62c85a0ae08cb996dfabe369dc5a0f7f70569822",
+  "dmjudge/qwil.html": "eb1578ad7eb57612588100a4fe3a130378aff05835e92b25b54fed6cfa8d8508",
+  "dmjudge/qwil.py": "9f017ae9e8adac8e6c38ef9c5b72a7557c77cc64b32281740c0a46211947f203",
+  "dmjudge/record.py": "e77a6dfff25b4b7c1b9c0106602841ffb11386f88631ad68e6c453252d0cb2a5",
+  "dmjudge/replay.py": "0cc796a6d57c65114c1f5e34f00d5ac4d3a8d5d21384b852378f1cebb1464bdc",
+  "dmjudge/result_ocr.py": "d810b67d5805164b8330a7d619d782bccbc3254161d0e6d187175bf4ac3b309a",
+  "dmjudge/session.py": "d6149efc709164fdab32b11a4745eb7dce67300beacb4df26b8e822e2e33650c",
+  "dmjudge/similar.py": "9fbda3775fc33f732d186440d37ee900ecbaf66f516ea4b14a811a9d157092ae",
   "dmjudge/songdb.json": "6e39229f0453f7e1daf16585e3914ed199afafb1a26f5517c3c6852ee9302992",
-  "dmjudge/songs.py": "7132cf5982eaaf18d81d13c063154a2422f8c4dfae9efccc4d47c48e55fcb52d",
-  "dmjudge/tracker.py": "2b5937f8c3a2855143f25333022424f222ef7b495ec53c54710bd1d32dc10811",
-  "dmjudge/tutorial.py": "b1d154fb4ac75edb8fba070d557839612df0b959dc8e525b380ac364bc690694",
-  "dmjudge/ui.py": "295c03e9ab31f6d87f625418aa0c323afbe7db062d8904f4a4092bf44a6f9ea6",
-  "dmjudge/update.py": "9972e3fca1f0174765dccc855515139f6bea5c1c5441f31110a45daf02300223",
-  "dmjudge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  "dmjudge/songs.py": "006f70222fc93a68118cd5067ac3e8cbbd2c00485695a17911ca24dff2927e4f",
+  "dmjudge/tracker.py": "db89586eb06e7c8697c68663176bd987effcc380944d55242b9c6893532d3ca4",
+  "dmjudge/tutorial.py": "119e5ef180a544f32852ae6bce0efb4945460c8cc82c716252ce7540ea3b3d0d",
+  "dmjudge/ui.py": "130fba98c0f2d5b83a9b2b297b46ba53d331b645d6797f661a394891e4ac1149",
+  "dmjudge/update.py": "a2d37bf87fb632d8fc1d4e43f8762e08dd2679c39a16c7ec87ade30e7702cf79",
+  "dmjudge/wincap.py": "e242788ba9c10e10c133acde5a87a13acc245040c418beb8f3ae001201c6bde9",
+  "dmnote/dmjudge.js": "d80a72681ac46e37aa3b76548a35987a98d5afbb1a951d00eef90c55d2b4ab39",
+  "install.ps1": "971eb414aed0cfe54d407e97146d219622a94d580cb025266b2116e250baebcf",
+  "main.py": "a5e9c142c7ab9e23117861a4eb53fd4452c2191ea15030b2c6b0e557828b748c",
+  "requirements.txt": "f2813a1d9487512cd986123bea9998b15caf41725754df1916eb6c552eba3182",
+  "run_dev.bat": "f85f38f6799547c79cb0deefb98807978393dcd54b68beb6ec9433256274da1c",
+  "수정한 내용.txt": "af01f7fe638064a7c6cb2aaff12397efe8889453269a000553df33578c44c407"
  }
 }

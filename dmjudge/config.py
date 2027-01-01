@@ -31,7 +31,7 @@ DEFAULTS = {
     "big_effects": False,        # 판정 이펙트가 큰 스킨: 추적 한계선을 영역 높이 30%까지 올림
     "colors": DEFAULT_COLORS,
     "detail_view": False,        # 자세히 보기 (출력 타이밍·FAST/SLOW 범위·버튼별 영점·귀판정 측정) (v0.6.2)
-    "auto_mode": False,          # 4/5/6/8B 자동 판별 (곡 초반에만 판별, v0.6.2)
+    "auto_mode": True,           # 4/5/6/8B 자동 판별 (새로 설치한 사람 기본. 튜토리얼을 건너뛰면 4B로 굳던 것)
     "preset_on": False,          # [기본] 설정 한 벌 / [프리셋 사용] 게임 모드마다 따로 (v0.6.1)
     "mode": "4B",                # 4B / 5B / 6B / 8B (자동 판별은 v0.6.1에서 없앰: 고른 모드 하나만 분석)
     "modes": {                   # 모드별: 채널 → 키 목록(스캔코드, e = 확장키), 손 그룹
@@ -59,13 +59,15 @@ DEFAULTS = {
     },
     "judge_setting_ms": 0,       # 게임의 판정 타이밍 설정값
     "output_setting_ms": 0,      # 게임의 노트 출력 타이밍 설정값
+    "ear_keep": None,            # 귀판정 유지: 출력 = 판정 + 이 값으로 묶어 둠 (None: 안 묶음)
     "window_ms": 41.67,          # MAX 100% 범위 (±) = 2.5/60초 (사용자 결과 화면으로 확인)
     "fs_ms": 41.67,              # FAST/SLOW 범위 (±ms). 이 밖이면 FAST/SLOW로 세고 인디케이터가 반짝임
+    "cat_notes": False,          # 고양이 노트 스킨이면 켜기 (레인 노트의 기준 자리가 그림 한가운데가 아니라 발 쪽)
     "dark_notes": False,         # 어두운/반투명 노트 스킨이면 켜기 (밝기 기준을 낮춤)
-    "update_check": False,       # 새 버전이 나왔는지 깃허브에서 확인 (켤 때와 6시간마다, 치는 중에는 안 함)
-    "update_skip": "",           # 되돌린 버전: 다시 권하지 않음
+    "fade_in": 0,                # 게임 이펙터: 0 안 씀 / 1 FADE IN (켰을 때만 fade.py로 추적)
+    "auto_center": False,        # 자동 중점: 인디케이터 가운데를 내가 치는 자리로 옮김 (autocenter.py)
+    "update_check": False,       # 새 버전이 나왔는지 깃허브에서 확인 (켤 때와 5분마다, 치는 중에는 안 함. 곡 목록은 켤 때와 하루마다)
     "wide_rgb": None,            # 게임에서 바꾼 사이드·트리거 색 {"S": [r, g, b], "T": [r, g, b]} (없으면 게임 기본 색)
-    "precise": True,             # 정교한 캡처: 노트를 한 번 더 추적해 놓침과 가짜 노트를 줄임 (분석이 조금 무거워짐, precise.py)
     "calib_ms": 0.0,             # 영점 보정값 ([게임 결과로 보정]에서 설정)
     "calib_split": {},           # 버튼별 영점 따로 쓰기 {"4B": True, ...}: 켠 버튼은 calib_btn 값, 나머지는 calib_common
     "calib_btn": {},             # 버튼별 영점 값 {"4B": 6.5, ...}
@@ -74,13 +76,15 @@ DEFAULTS = {
     "match_v": 5,
     "capture_bias_ms": 0.0,      # 캡처 지연 보정(고급)
     "chatter_ms": 25,
+    "cap_rate": 144,             # [초당 캡처]: 18·36·72·240 = 그만큼만 읽음, 144 = 나오는 화면을 모두 읽음 ([제한 없음])
     "diag_8b": False,            # [진단용 화면 저장]: 인디케이터가 잘못 본 것 같은 순간의 기어 화면을 dumps 폴더에 저장 (기본 꺼짐)
-    "record_save": False,        # [기록 저장]: 곡이 끝나면 결과 화면 PNG + 그 곡 _raw.csv를 자동 저장
+    "record_save": True,         # [기록 저장]: 곡이 끝나면 결과 화면 PNG + 그 곡 _raw.csv를 자동 저장
     "keep_songs": 120,           # 판정 기록(results.json·결과창)을 몇 곡까지 남길지. 넘으면 오래된 곡부터 지움 (최대 1000)
     "record_dir": "",            # 비우면 프로그램 폴더의 '기록' 폴더
     "measure": "eye",            # eye(눈판정) / ear(귀판정)
     "focus_only": True,          # 게임 창(DJMAX RESPECT V) 또는 분석기 창이 맨 앞일 때만 키 기록
-    "ui": {"alpha": 0.92, "geometry": "", "theme": "다크 골드", "note_colors": {}},     # topmost 기본: 일반판 켜짐 / OBS판 꺼짐 (ui.py)
+    "chart_report": True,        # 곡이 끝나면 채보의 모양을 chart_report.txt에 모음 (보내는 것은 [채보 제보하기]를 누를 때만)
+    "ui": {"alpha": 0.92, "geometry": "", "theme": "다크 골드", "lang": "ko", "note_colors": {}},     # topmost 기본: 일반판 켜짐 / OBS판 꺼짐 (ui.py)
     "indicator": {               # 기어 위 EARLY/LATE 인디케이터
         "enabled": True,
         "y_frac": 0.45,          # 판정선에서 위로 플레이 영역 높이의 몇 % 지점
@@ -109,8 +113,8 @@ GEAR_POS = ("왼쪽", "가운데", "오른쪽")
 
 def switch_gear_pos(cfg, new):
     """기어 위치(왼쪽·가운데·오른쪽)를 바꾼다: 지금 영역 보정을 그 위치 몫으로 저장하고, 새 위치에 저장된 것을 불러온다.
-    새 위치를 보정한 적이 없으면 지금 영역을 화면 폭의 1/3만큼 옆으로 옮겨 쓴다
-    (1080p에서 기어 가운데 x 710~1211 → 왼쪽 70~571 / 오른쪽 1350~1851, 화면 폭 = 가운데 기어 x0 + x1).
+    새 위치를 보정한 적이 없으면 지금 영역을 게임 화면 폭의 1/3만큼 옆으로 옮겨 쓴다
+    (1080p에서 기어 가운데 x 710~1211 → 왼쪽 70~571 / 오른쪽 1350~1851).
     인디케이터를 끌어서 옮겨 둔 위치도 같은 만큼 옮긴다. 반환: 옮긴 거리(px)"""
     old = cfg.get("gear_pos") or "가운데"
     if new == old or new not in GEAR_POS:
@@ -125,16 +129,9 @@ def switch_gear_pos(cfg, new):
     if by.get(new):
         ng = dict(by[new])
     else:
-        c = by.get("가운데")
-        if c:
-            W = float(c["x0"]) + float(c["x1"])
-        else:                                    # 가운데를 보정한 적 없으면 지금 영역에서 거꾸로 계산
-            W = (float(g["x0"]) + float(g["x1"])) / (1 + 2 * (GEAR_POS.index(old) - 1) / 3.0)
-        base = c or g
-        k = GEAR_POS.index(new) - (1 if c else GEAR_POS.index(old))
-        ng = dict(base)
-        ng["x0"] = round(float(base["x0"]) + k * W / 3.0, 2)
-        ng["x1"] = round(float(base["x1"]) + k * W / 3.0, 2)
+        k = GEAR_POS.index(new) - GEAR_POS.index(old)
+        d = k * 640.0 * (float(g["x1"]) - float(g["x0"])) / 500.48       # 기어 폭(1080p에서 500.48)으로 화면 배율을 앎 → 21:9 화면에서도 맞음
+        ng = dict(g, x0=round(float(g["x0"]) + d, 2), x1=round(float(g["x1"]) + d, 2))
     dx = (float(ng["x0"]) + float(ng["x1"]) - float(g["x0"]) - float(g["x1"])) / 2.0
     cfg["geometry"] = ng
     io = cfg.get("indicator") or {}
@@ -152,22 +149,72 @@ def app_dir():
 _ERR = {}                    # 이미 남긴 오류 → 횟수
 
 
+def hide_home(txt):
+    """오류 글을 이슈에 올려도 윈도우 사용자 이름이 안 보이게: 내 폴더 경로를 ~ 로"""
+    import re
+    h = os.path.expanduser("~")
+    if len(h) > 3:
+        for p in (h.replace("\\", "\\\\"), h, h.replace("\\", "/")):
+            txt = re.sub(re.escape(p), "~", txt, flags=re.I)
+    return txt
+
+
+def _stamp(where):
+    """오류 기록의 첫 줄: 언제 · 어느 버전에서 · 무엇이 (버전이 없으면 이미 고친 오류인지 알 수 없음)"""
+    try:
+        from .feedback import version
+        v = version()
+    except Exception:
+        v = "v?"
+    return "[%s] %s · %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), where, v)
+
+
 def log_error(where, tb=None):
     """오류를 error_log.txt에 남긴다. 같은 오류는 한 번만(횟수는 셈), 종류도 30개까지만 → 매 ms 나는 오류로 파일이 커지지 않게"""
     import traceback
-    txt = tb or traceback.format_exc()
+    txt = hide_home(tb or traceback.format_exc())
     k = _ERR.get(txt, 0)
     _ERR[txt] = k + 1
     if k or len(_ERR) > 30:
         return False
     try:
         with open(os.path.join(app_dir(), "error_log.txt"), "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), where, txt))
+            f.write("%s\n%s\n" % (_stamp(where), txt))
     except Exception:
         pass
     return True
 
 
+_NOTES = {}
+
+
+def log_note(where, txt):
+    """오류는 아니지만 까닭을 찾는 데 필요한 것(노트·키를 못 읽은 판의 개수)을 error_log.txt에. 켤 때마다 종류별로 20번까지"""
+    _NOTES[where] = _NOTES.get(where, 0) + 1
+    if _NOTES[where] > 20:
+        return
+    try:
+        with open(os.path.join(app_dir(), "error_log.txt"), "a", encoding="utf-8") as f:
+            f.write("%s\n%s\n\n" % (_stamp(where), txt))
+    except Exception:
+        pass
+
+
+def crash_tail():
+    """방금 죽은 캡처가 capture_crash.log에 남긴 줄들 (어느 코드에서 죽었는지). 오래된 것이면 "" """
+    p = os.path.join(app_dir(), "capture_crash.log")
+    try:
+        if time.time() - os.path.getmtime(p) > 60.0:
+            return ""
+        with open(p, "rb") as f:
+            t = f.read()[-200000:].decode("utf-8", "ignore").replace("\r\n", "\n")
+        return t[max(0, t.rfind("Windows fatal exception")):][:1200].strip()
+    except OSError:
+        return ""
+
+
+LOCKED = set()               # 사본으로 켠 파일: 옛 내용으로 원래 파일을 덮어쓰지 않게 이번에는 저장하지 않음
+SAVE_BAD = {}                # 지금 저장이 안 되고 있는 파일 {이름: True}: 다시 저장되면 빠짐 (화면 위 빨간 막대)
 FILE_MSGS = []               # 파일 문제 알림 (본체가 상태줄에 띄움)
 _FILE_LOCK = threading.RLock()
 
@@ -179,7 +226,7 @@ def load_json(p, ok=lambda d: True):
     with _FILE_LOCK:
         if not os.path.exists(p):
             return None
-        raw = None
+        raw, why = None, "다른 프로그램이 잡고 있음"
         for _ in range(40):                      # 백신·동기화 프로그램이 잠깐 잡고 있을 수 있음
             try:
                 with open(p, "rb") as f:
@@ -194,14 +241,16 @@ def load_json(p, ok=lambda d: True):
                     raise ValueError("형식이 다름")
                 threading.Thread(target=_keep_copy, args=(p + ".bak", raw)).start()
                 return d
-            except ValueError:
-                pass
+            except ValueError as e:
+                why = "%s (%d바이트)" % (e, len(raw))
+        log_error("파일 읽기 " + nm, why)            # 안내는 화면에만 떴음: 제보로 받은 기록에서도 보이게
         if raw is None:                          # 깨진 게 아니라 다른 프로그램이 잡고 있음: 사본으로 켜고 원래 파일은 건드리지 않음
             try:
                 with open(p + ".bak", "rb") as f:
                     d = json.loads(f.read().decode("utf-8-sig"))
                 if ok(d):
-                    FILE_MSGS.append("%s 파일을 다른 프로그램이 쓰고 있어서 지난번 사본으로 켰어요" % nm)
+                    LOCKED.add(os.path.abspath(p))
+                    FILE_MSGS.append("%s 파일을 다른 프로그램이 쓰고 있어서 지난번 사본으로 켰어요. 디맥냥이를 다시 켜 주세요 (그전까지 바꾼 것은 저장하지 않아요)" % nm)
                     return d
             except (OSError, ValueError):
                 pass
@@ -212,13 +261,14 @@ def load_json(p, ok=lambda d: True):
             os.replace(p, bad)
             kept = " (원래 파일은 %s 로 남겨 둠)" % os.path.basename(bad)
         except OSError:
-            pass
+            LOCKED.add(os.path.abspath(p))       # 옮겨 두지 못함: 덮어써서 없애지 않게 이번에는 저장하지 않음
         try:
             with open(p + ".bak", "rb") as f:
                 raw = f.read()
             d = json.loads(raw.decode("utf-8-sig"))
             if ok(d):
-                _replace_with(p, raw)            # 되살린 내용을 제자리에도 (안 그러면 다음에 켤 때 '파일 없음'이 됨)
+                if os.path.abspath(p) not in LOCKED:
+                    _replace_with(p, raw)        # 되살린 내용을 제자리에도 (안 그러면 다음에 켤 때 '파일 없음'이 됨)
                 FILE_MSGS.append("%s 파일이 깨져서 지난번 사본으로 되살렸어요%s" % (nm, kept))
                 return d
         except (OSError, ValueError):
@@ -249,33 +299,61 @@ def _replace_with(p, raw):
     except OSError:
         pass
     tmp = p + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
-    for k in range(6):
+    try:
+        with open(tmp, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        for k in range(12):
+            try:
+                os.replace(tmp, p)
+                return
+            except PermissionError:              # 다른 프로그램이 잠깐 잡고 있음
+                if k == 11:
+                    raise
+                time.sleep(0.05)
+    except OSError:
         try:
-            os.replace(tmp, p)
-            return
-        except PermissionError:                  # 다른 프로그램이 잠깐 잡고 있음
-            if k == 5:
-                raise
-            time.sleep(0.03)
+            os.remove(tmp)                       # 디스크가 가득 찼을 때 반쪽 파일을 남기지 않음
+        except OSError:
+            pass
+        raise
 
 
 def save_json(p, d, indent=None):
     """사용자 자료 저장. 실패해도 프로그램은 계속 돌고 상태줄로 알린다. 반환: 성공 여부"""
     try:
         with _FILE_LOCK:
+            if os.path.abspath(p) in LOCKED:
+                if not isinstance(d, list):
+                    return False
+                with open(p, "rb") as f:             # 곡 기록은 원래 파일 뒤에 새 곡만 붙임
+                    was = json.loads(f.read().decode("utf-8-sig"))
+                d = was + [x for x in d if x not in was]
             if isinstance(d, list) and indent is None:     # 곡 기록(몇 MB): 하나씩 글로 바꿔야 그동안 창이 안 멈춤 (나온 글은 같음)
                 txt = "[" + ", ".join([json.dumps(x, ensure_ascii=False) for x in d]) + "]"
             else:
                 txt = json.dumps(d, ensure_ascii=False, indent=indent)
             _replace_with(p, txt.encode("utf-8"))
+        SAVE_BAD.pop(os.path.basename(p), None)
         return True
-    except Exception as e:
-        FILE_MSGS.append("%s 파일을 저장하지 못했어요: %r" % (os.path.basename(p), e))
+    except Exception:
+        log_error("저장 " + os.path.basename(p))
+        SAVE_BAD[os.path.basename(p)] = True
+        FILE_MSGS.append("%s 파일을 저장하지 못했어요. 디스크에 남은 공간이 있는지, 디맥냥이 폴더에 쓸 수 있는지 봐 주세요." % os.path.basename(p))
         return False
+
+
+DUMP_MAX = 40                # 진단용 화면은 모두 합쳐 이만큼만 (하나 약 8MB): 켜 둔 채 잊어도 디스크를 채우지 않게
+
+
+def dump_room():
+    """dumps 폴더에 더 저장할 수 있는 진단용 화면 수. 지우는 것은 사람이 함 (옛 파일도 아직 안 보낸 자료일 수 있음)"""
+    try:
+        n = sum(1 for x in os.listdir(os.path.join(app_dir(), "dumps")) if x.startswith("dump_") and x.endswith(".npz"))
+    except OSError:
+        n = 0
+    return max(0, DUMP_MAX - n)
 
 
 def config_path():
@@ -298,14 +376,33 @@ def _merge(base, over):
     return out
 
 
+def _sane(base, d):
+    """설정값의 종류가 기본값과 다르면(숫자 자리에 글자나 null 등: 손으로 고치다 틀림) 그 값만 버림 → 기본값으로 켜짐.
+    예전에는 값 하나 때문에 프로그램이 아예 안 켜졌음"""
+    def kind(v):
+        return "수" if isinstance(v, (bool, int, float)) else type(v).__name__
+
+    def bad(v):                                  # NaN·무한대: 100% 범위가 무한대면 다 100%인 가짜 만점이 나옴
+        return isinstance(v, float) and (v != v or abs(v) == float("inf"))
+    return {k: (_sane(base.get(k) or {}, v) if isinstance(v, dict) and isinstance(base.get(k, {}), dict) else v) for k, v in d.items()
+            if not bad(v) and (base.get(k) is None or kind(v) == kind(base[k]))}
+
+
 def load():
-    data = load_json(config_path(), lambda d: isinstance(d, dict)) or {}
+    data = load_json(config_path(), lambda d: isinstance(d, dict))
+    if data is None and not os.path.exists(config_path()):      # 처음 켬: 윈도우 언어로 시작 (쓰던 사람의 언어는 안 바꿈)
+        from . import lang
+        data = {"ui": {"lang": lang.system()}}
+        return _merge(DEFAULTS, data)
+    data = data or {}
+    data = _sane(DEFAULTS, data)
     # v0.3.0의 자동 영점이 바꿔 놓은 보정값은 되돌린다 (기능 제거)
     if "auto_zero" in data:
         if data.get("auto_zero"):
             data["calib_ms"] = 0.0
         data.pop("auto_zero", None)
     data.pop("fs_text", None)
+    data.pop("fs_seek", None)
     # 예전 캡처 방식(v0.4.6에서 없앰)으로 쓰던 설정: 새 방식의 영점으로 옮기고 키는 지움
     if data.get("capture_thread", True) is False:
         v = (data.get("calib_by_capture") or {}).get("thread")

@@ -45,7 +45,7 @@ dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#000
 .pick .t button{all:unset;cursor:pointer}.pick .t button:focus-visible{outline:2px solid var(--in);outline-offset:2px}
 #ft{table-layout:fixed;min-width:720px}[hidden]{display:none!important}
 .pick .x{border:0;background:none;color:var(--sub);padding:0 8px}.pick .x:hover{color:var(--out)}
-#sure{width:min(420px,92vw);height:fit-content;padding:22px 24px}#sure p{margin:0 0 4px;font-weight:600}#sure .ctl{justify-content:flex-end;margin-top:18px}#yes{background:var(--out);border-color:var(--out);color:#fff}
+#sure{width:min(420px,92vw);height:fit-content;padding:22px 24px}#sure p{margin:0 0 4px;font-weight:600}#fl2{display:flex;gap:8px;align-items:center;margin:14px 0 4px;cursor:pointer}#sd{min-height:3em}#sure .ctl{justify-content:flex-end;margin-top:18px}#yes{background:var(--out);border-color:var(--out);color:#fff}
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;background:#303030;padding:10px 16px;border-radius:8px;box-shadow:0 4px 20px #000a;z-index:9;white-space:nowrap}
 #trend{display:block;width:100%;height:170px;margin:6px 0 10px}#trend circle{cursor:pointer}#trend text{fill:var(--sub);font-size:12px}
 .past{max-height:260px;overflow:auto}
@@ -104,7 +104,7 @@ tr.on th:first-child::after{content:" (채점 기준)";color:var(--sub);font-wei
   <div class="sub" id="cnt" aria-live="polite"></div>
   <div class="list"><table class="pick" id="ft"><colgroup><col style="width:120px"><col style="width:60px"><col><col style="width:80px"><col style="width:70px"><col style="width:70px"><col style="width:130px"><col style="width:52px"></colgroup><thead><tr><th>날짜</th><th>버튼</th><th>곡</th><th>난이도</th><th class="r">STD</th><th class="r">AVG</th><th class="r">결과</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 </dialog>
-<dialog id="sure" aria-labelledby="sq"><p id="sq">이 기록을 삭제할까요?</p><div class="sub" id="sn"></div><div class="ctl"><button id="no" autofocus>취소</button><button id="yes">삭제</button></div></dialog>
+<dialog id="sure" aria-labelledby="sq"><p id="sq">이 기록을 삭제할까요?</p><div class="sub" id="sn"></div><label id="fl2"><input type="checkbox" id="df" autocomplete="off">기록 파일도 삭제</label><div class="sub" id="sd" aria-live="polite"></div><div class="ctl"><button id="no" autofocus>취소</button><button id="yes">삭제</button></div></dialog>
 <div id="toast" role="status" hidden><span id="tmsg"></span><button id="undo">되돌리기</button></div>
 </main>
 <script>
@@ -217,16 +217,21 @@ async function ask(o){
   finally{busy=false}
 }
 // 확인 창: [삭제]를 눌렀을 때만 true (취소, Esc, 바깥 클릭은 false)
-function sure(p){return new Promise(ok=>{const q=$("sure");$("sn").textContent=`${label(p)} · ${p.when} · STD ${st(p).std.toFixed(1)}ms`;q.returnValue="";q.onclose=()=>ok(q.returnValue==="yes");q.showModal()})}
+function sure(p){return new Promise(ok=>{const q=$("sure");$("sn").textContent=`${label(p)} · ${p.when} · STD ${st(p).std.toFixed(1)}ms`;$("df").checked=false;what();q.returnValue="";q.onclose=()=>ok(q.returnValue==="yes");q.showModal()})}
+function what(){$("sd").textContent=$("df").checked?"기록 파일과 결과 사진을 휴지통으로 보내고, 결과창과 영점 추천, 오답노트 통계에서 뺍니다. 여기서 되돌릴 수 없습니다.":"결과창과 영점 추천에서 빠집니다. 저장한 기록 파일과 오답노트 통계는 그대로입니다."}
+$("df").onchange=what;
 $("yes").onclick=()=>$("sure").close("yes");$("no").onclick=()=>$("sure").close("");$("sure").addEventListener("click",e=>{if(e.target===$("sure"))$("sure").close("")});
 async function del(i){
   const p=R.plays[i];if(!p||$("sure").open||!await sure(p))return;
-  const r=await ask({do:"del",id:p.id});if(!r)return;
-  if(!r.n){toast("지우지 못했습니다. 디맥냥이의 [기록 골라 지우기]에서 지워 주세요.");return}
+  const files=$("df").checked;let r=await ask({do:"del",id:p.id,files});if(!r)return;
+  for(let k=0;r.job==="wait"&&k<100;k++){if(!k)toast("기록 파일을 지우는 중입니다.");await new Promise(z=>setTimeout(z,300));r=await ask({do:"job"});if(!r)return}
+  const why={busy:"다른 기록을 지우는 중입니다. 잠시 뒤 다시 해 주세요.",nofile:"이 판의 기록 파일을 찾지 못해 지우지 않았습니다. 체크를 풀면 결과창에서만 지울 수 있습니다.",fail:"기록 파일을 지우지 못해 그대로 두었습니다. 파일이 다른 곳에서 열려 있는지 봐 주세요.",wait:"아직 지우는 중입니다. 잠시 뒤 확인해 주세요."}[r.job];
+  if(why){toast(why);return}
+  if(!r.n){toast("지우지 못했습니다. 디맥냥이를 껐다 켠 뒤 다시 해 주세요.");return}
   const now=R.plays[cur],n=near(1)??near(-1),to=now&&now.id===p.id?R.plays[n]:now;
   R.plays=R.plays.filter(x=>x.id!==p.id);cur=Math.max(0,R.plays.indexOf(to));follow=cur>=R.plays.length-1;last=null;
   fit();if($("find").open)list();
-  toast(`${cut(p.title||p.gmode||"곡 이름 없음",24)} (${p.when}) 기록을 지웠습니다.`,true)}
+  toast(`${cut(p.title||p.gmode||"곡 이름 없음",24)} (${p.when}) 기록${files?"과 파일":""}을 지웠습니다.`,!files)}
 $("del").onclick=()=>del(cur);
 $("undo").onclick=async()=>{const r=await ask({do:"undo"});if(!r)return;if(!r.n){toast("되돌릴 기록이 없습니다.");return}want=r.ids[0];last=null;toast("되돌렸습니다.");setTimeout(poll,300)};
 $("find").addEventListener("close",()=>document.body.append($("toast")));

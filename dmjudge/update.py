@@ -17,18 +17,24 @@ import sys
 import threading
 import time
 
-VERSION = "0.7.2"
+VERSION = "1.0.2"        # 원본 버전: 원작자 저장소의 새 버전과 견줌
+MOD = "1.0.0"            # 수정판 버전
 MAX_BYTES = 40 * 1024 * 1024
 _BUSY = ("check", "down", "test")
 
 
 def repo():
-    from .edition import is_obs
-    return "DmJudge-OBS" if is_obs() else "DmJudge"
+    from .edition import is_clean, is_obs
+    return "DmJudge-Pure" if is_clean() else "DmJudge-OBS" if is_obs() else "DmJudge"
 
 
 def info_url():
     return "https://raw.githubusercontent.com/rne123/%s/main/version.json" % repo()
+
+
+def info_url2():
+    """info_url이 안 될 때"""
+    return "https://api.github.com/repos/rne123/%s/contents/version.json?ref=main" % repo()
 
 
 def page_url():
@@ -36,13 +42,36 @@ def page_url():
     return "https://github.com/rne123/%s" % repo()
 
 
+def history():
+    """README.md의 '업데이트 내역' → [("h", "v0.8.1") / ("t", 글)]. 파일이 없으면 빈 목록"""
+    try:
+        with open(os.path.join(root(), "README.md"), encoding="utf-8-sig") as f:
+            t = f.read()
+    except (OSError, ValueError):
+        return []
+    out, on = [], False
+    for s in t.splitlines():
+        s = s.rstrip()
+        if s.startswith("## "):
+            on = s[3:].strip() == "업데이트 내역"
+        elif on and s.startswith("### "):
+            out.append(("h", s[4:].strip()))
+        elif on and s.strip() and not s.strip().startswith("<"):
+            s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s).replace("**", "").replace("`", "")      # 굵은 글씨·링크 표시 빼기
+            out.append(("t", re.sub(r"^(\s*)[-*] ", lambda m: m.group(1) + "• ", s)))
+    return out
+
+
 def zip_url():
     return "https://codeload.github.com/rne123/%s/zip/refs/heads/main" % repo()
 
 
 def root():
-    from .config import app_dir
-    return app_dir()
+    try:
+        from .config import app_dir
+        return app_dir()
+    except Exception:                        # 바꾸다 멈춰서 config.py가 깨져 있어도 되돌릴 수 있게
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def work(*p):
@@ -64,7 +93,7 @@ def digest(b):
     return hashlib.sha256(b.replace(b"\r\n", b"\n")).hexdigest()
 
 
-_KEEP_FILES = {"config.json", "results.json", "coach_history.json", "error_log.txt", "capture_crash.log"}
+_KEEP_FILES = {"config.json", "results.json", "songdb_user.json", "chartdb_user.json", "coach_history.json", "chart_report.txt", "error_log.txt", "capture_crash.log"}
 _KEEP_DIRS = {"dumps", "_update", "__pycache__", ".venv", ".git"}
 
 
@@ -80,7 +109,8 @@ def safe(p):
 
 def _get(url, limit, step=None):
     import urllib.request
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "DmJudge-update"}), timeout=12) as r:
+    h = {"User-Agent": "DmJudge-update", "Accept": "application/vnd.github.raw"} if "//api." in url else {"User-Agent": "DmJudge-update"}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=12) as r:
         out = bytearray()
         while True:
             b = r.read(65536)
@@ -132,12 +162,56 @@ def _move(src, dst):
 
 
 # ---------------------------------------------------------------- 받기 (따로 도는 스레드에서)
+def _first(*ways):
+    """차례로 해 보고 처음 된 것. 모두 안 되면 마지막 오류. 인터넷 오류일 때만 다음으로 넘어감"""
+    import http.client
+    for i, f in enumerate(ways):
+        try:
+            return f()
+        except (OSError, http.client.HTTPException):          # URLError·끊김·시간 초과는 모두 OSError
+            if i == len(ways) - 1:
+                raise
+            time.sleep(1.0)
+
+
+def tag_url(ver, p):
+    """그 버전으로 올린 파일 하나 (버전 태그라서 나중에 안 바뀜)"""
+    return "https://raw.githubusercontent.com/rne123/%s/v%s/%s" % (repo(), ver, p)
+
+
+def one_by_one(d, step=None):
+    """압축 파일을 못 받을 때(그 주소만 막히거나 끊기는 곳이 있음, 2026-12-30 제보): 파일을 하나씩 받아 같은 모양의 압축으로 만듦.
+    맞는 파일인지는 unpack이 똑같이 확인함"""
+    import io
+    import zipfile
+    out, n = io.BytesIO(), 0
+    v = d["version"]
+    with zipfile.ZipFile(out, "w") as z:
+        for p in ["version.json"] + sorted(d["files"]):
+            if p != "version.json" and not safe(p):
+                raise Mixed(p)
+            u = tag_url(v, p)
+            b = _first(lambda: _get(u, MAX_BYTES), lambda: _get(u, MAX_BYTES))
+            n += len(b)
+            if n > MAX_BYTES * 2:
+                raise ValueError("파일이 너무 커요")
+            z.writestr("x/" + p, b)
+            if step:
+                step(n)
+    return out.getvalue()
+
+
 def fetch_info():
     """저장소의 최신 버전 정보"""
-    d = json.loads(_get(info_url(), 200000).decode("utf-8"))
+    u = info_url()
+    d = json.loads(_first(lambda: _get(u, 200000), lambda: _get(u, 200000), lambda: _get(info_url2(), 200000)).decode("utf-8"))
     if num(d.get("version")) is None:
         raise ValueError("버전 정보를 읽지 못했어요")
     return d
+
+
+class Parts(Exception):
+    """새 버전에 다른 부품이 필요함: 지금 켜져 있는 프로그램의 부품을 바꾸다 실패하면 둘 다 못 쓰게 되므로 새로 받게 함"""
 
 
 class Mixed(Exception):
@@ -183,7 +257,7 @@ def _run(args, cwd, timeout):
 
 
 def try_new():
-    """새 파일들만으로 프로그램이 불러와지는지 따로 켜서 봄 (새로 필요한 부품이 있으면 먼저 설치)"""
+    """새 파일들만으로 프로그램이 불러와지는지 따로 켜서 봄. 부품은 건드리지 않음"""
     try:
         with open(os.path.join(root(), "requirements.txt"), "rb") as f:
             old = digest(f.read())
@@ -194,9 +268,9 @@ def try_new():
         with open(q, "rb") as f:
             same = digest(f.read()) == old
         if not same:
-            rc, out = _run(["-m", "pip", "install", "--disable-pip-version-check", "-r", q], work("new"), 600)
-            if rc:
-                raise RuntimeError("부품 설치 실패\n" + out)
+            rc, out = _run(["-m", "pip", "install", "--dry-run", "--disable-pip-version-check", "-r", q], work("new"), 300)
+            if rc or "Would install" in out:
+                raise Parts(out)
     code = ("import sys,os;sys.path.insert(0,os.getcwd());import importlib,main;"
             "[importlib.import_module('dmjudge.'+f[:-3]) for f in sorted(os.listdir('dmjudge')) if f.endswith('.py') and f[0]!='_']")
     rc, out = _run(["-B", "-c", code], work("new"), 90)
@@ -236,6 +310,8 @@ def apply_new():
                 q = work("old", *p.split("/"))
                 os.makedirs(os.path.dirname(q), exist_ok=True)
                 shutil.copy2(src, q)
+                with open(q, "rb+") as f:                     # 정전이 나도 되돌릴 파일이 비어 있지 않게 디스크까지 씀
+                    os.fsync(f.fileno())
             else:
                 j["added"].append(p)
         _save(work("journal.json"), j)                        # 여기부터 멈추면 다음에 켤 때 되돌림
@@ -256,8 +332,11 @@ def apply_new():
                 log_error("업데이트 되돌리기")                 # 파일이 아직 잡혀 있음: 다시 켤 때 startup이 이어서 되돌림
                 return True
             _drop("journal.json")
-        _drop("old", "old.json", "trial.json")
-        _save(work("result.json"), {"ok": False, "why": str(e)[:200]})
+        _drop("old", "old.json", "trial.json", "new", "ready.json")       # 먼저 지움: 디스크가 가득 찼으면 자리가 나야 결과를 적음
+        try:
+            _save(work("result.json"), {"ok": False, "why": str(e)[:200]})
+        except OSError:
+            pass
     _drop("new", "ready.json")
     return True
 
@@ -320,8 +399,6 @@ class Updater:
         self.result = r
         if r:
             _drop("result.json")
-            if r.get("bad"):
-                cfg["update_skip"] = r["bad"]                  # 되돌린 버전은 빨간 점으로 다시 권하지 않음
 
     @property
     def busy(self):
@@ -329,7 +406,8 @@ class Updater:
 
     @property
     def dot(self):
-        return bool(self.info) and self.info["version"] != self.cfg.get("update_skip") and self.state != "latest"
+        """새 버전으로 실제로 바꿀 때까지 늘 켜 둠: 종을 눌러도, 업데이트가 실패해도, 이전 버전으로 되돌렸어도 (2026-12-30 사용자 요청)"""
+        return bool(self.info) and self.state != "latest"
 
     def _go(self, state, fn):
         if self.busy or self.state == "ready":
@@ -340,10 +418,18 @@ class Updater:
             try:
                 fn()
             except Exception as e:
+                import http.client
                 import urllib.error
+                net = isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
                 if isinstance(e, Mixed):
                     self.why = "새 버전이 아직 다 올라오지 않았어요. 잠시 뒤에 다시 해 주세요."
-                elif isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                elif isinstance(e, Parts):
+                    self.why = "이번 버전은 필요한 부품이 달라서 새로 받아야 해요. [깃허브로 가기]에서 받아 주세요."
+                elif net and state == "down":                  # 버전 정보는 받았는데 파일을 못 받음
+                    from .config import log_error
+                    log_error("업데이트 받기")
+                    self.why = "새 버전 파일을 받지 못했어요. 잠시 뒤에 다시 해 보고, 계속 안 되면 [깃허브로 가기]에서 받아 주세요."
+                elif net:
                     self.why = "새 버전 정보를 받지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요."
                 else:
                     from .config import log_error
@@ -367,7 +453,8 @@ class Updater:
 
             def step(n):
                 self.pct = min(99, int(100 * n / size))
-            blob = _get(zip_url(), MAX_BYTES, step)
+            z = zip_url()
+            blob = _first(lambda: _get(z, MAX_BYTES, step), lambda: _get(z, MAX_BYTES, step), lambda: one_by_one(self.info, step))
             d = unpack(blob)
             self.state = "test"
             try_new()

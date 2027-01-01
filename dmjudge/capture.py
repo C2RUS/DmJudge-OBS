@@ -14,6 +14,15 @@ import math
 import time
 
 
+# 새 화면을 기다리는 시간(ms, 0 = 안 기다림) / 마지막으로 답을 받은 시각(초) / 화면을 받는 간격(초, 0 = 모두 받음) / 다음에 받을 시각
+ACQ = {"wait": 0, "t": 0.0, "gap": 0.0, "next": 0.0}
+
+
+def rate_gap(rate):
+    """[초당 캡처] → 화면을 받는 간격(초). 144는 나오는 화면을 모두 (화면에는 [제한 없음]. 240은 수정판에서 추가)"""
+    return 1.0 / rate if rate in (18, 36, 72, 240) else 0.0
+
+
 def fix_dxcam():
     """dxcam의 메모리 이중 반납 고치기 (0.0.5 ~ 0.3.0 모두 있음).
     기어 영역 ↔ 전체 화면으로 크기를 바꿀 때마다 texture.Release()로 직접 반납한 뒤, 파이썬이 손잡이를 버리며 한 번 더 반납한다
@@ -30,10 +39,17 @@ def fix_dxcam():
         call = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p)(k, "AcquireNextFrame")
 
         def acquire(self, ms, info, res):
-            hr = call(self, ms, info, res)
+            hr = call(self, ACQ["wait"] or ms, info, res)
+            ACQ["t"] = time.perf_counter()
             if hr < 0:
                 timeout = hr & 0xFFFFFFFF == 0x887A0027
                 raise comtypes.COMError(hr, "" if timeout else ctypes.FormatError(hr), (None,) * 5)
+            if ACQ["gap"] and info._obj.AccumulatedFrames:      # (0 = 마우스만 움직임)
+                late = ACQ["t"] - ACQ["next"]
+                if -2.0 * ACQ["gap"] <= late < -0.002:          # 2ms = 화면이 나오는 시각의 흔들림 (조금 일찍 받은 바로 다음 장은 간격보다 더 이르므로 두 배까지 봄: 초당 수백 장이면 정한 수의 두 배를 읽던 것)
+                    self.ReleaseFrame()                         # 베끼기 전에 바로 돌려줌: 화면 복사도 노트 읽기도 안 함
+                    raise comtypes.COMError(0x887A0027 - (1 << 32), "", (None,) * 5)
+                ACQ["next"] = (ACQ["next"] if abs(late) < ACQ["gap"] else ACQ["t"]) + ACQ["gap"]      # 멈칫한 뒤에는 새로 셈
             return hr
         dxgi.IDXGIOutputDuplication.AcquireNextFrame = acquire
         done.append("acquire")
@@ -89,6 +105,8 @@ def capture_process_main(q, stop_evt, cfg, cmd_q=None, nid_base=0):
     """nid_base: 노트 번호 시작값. 캡처를 다시 켤 때마다 겹치지 않게 본체가 올려 준다
     (예전엔 늘 1부터라, 앞에서 이미 FAST/SLOW 글자를 띄운 번호와 겹쳐 글자가 안 떴음)"""
     keep_log = _crash_log()
+    from .power import follow_parent
+    follow_parent()
     try:
         from . import tracker
         import itertools
@@ -189,6 +207,7 @@ class Grabber:
         self.on_stage = None       # 결과 화면용 전체 캡처에 들어갈 때 본체에 알림 (캡처 프로세스가 죽으면 어디서 죽었는지 남기려고)
         self.present_fn = None     # 방금 받은 프레임이 화면에 나온 시각(초). 없으면 재지 않음
         self.lags = []             # 화면에 나온 뒤 우리가 찍은 시각까지 (ms) — 재기만 하고 판정에는 쓰지 않음
+        self.wait = False          # True = grab_fn이 새 화면이 나올 때까지 기다림 (ACQ)
         self.th = threading.Thread(target=self._loop, daemon=True)
 
     def start(self):
@@ -207,6 +226,7 @@ class Grabber:
                 now_ = time.perf_counter()
                 if self.full_req_t is None:
                     self.full_req_t = now_
+                ACQ["next"] = 0.0               # 부탁받은 전체 화면은 건너뛰지 않음 (그 뒤로 화면이 안 바뀔 수 있음)
                 try:
                     self.stage = "full"
                     if self.on_stage is not None:
@@ -241,10 +261,13 @@ class Grabber:
                 return
             if f is None:
                 prev_empty = t0
-                time.sleep(0.0002)
+                if not self.wait or time.perf_counter() - t0 < 0.0002:      # 기다리지 않고 바로 돌아옴 (화면을 못 받는 중)
+                    time.sleep(0.0002)
                 continue
             # 프레임은 prev_empty ~ t0 사이 어딘가에 나왔다 → 가운데로 추정 (간격이 넓으면 t0)
-            if prev_empty is not None and t0 - prev_empty < 0.003:
+            if self.wait:
+                tf = ACQ["t"]                   # 기다리다가 화면이 나온 순간 깨어남
+            elif prev_empty is not None and t0 - prev_empty < 0.003:
                 tf = (prev_empty + t0) / 2.0
             else:
                 tf = t0
@@ -281,17 +304,20 @@ def colors_of(cfg):
         c["v_min"] = min(int(c.get("v_min", 140)), 90)
     from .tracker import wide_colors
     wide_colors(c, cfg.get("wide_rgb"))                      # 게임에서 바꾼 사이드·트리거 색
+    c["cat"] = bool(cfg.get("cat_notes", False))             # 고양이 노트 스킨: 레인 노트의 기준 자리 (tracker.lift)
     c["ring_merge"] = bool(cfg.get("ring_notes", False))     # 동그란(고리) 노트 스킨: 위·아래 테두리 조각 합치기
     return c
 
 
 def make_tracker(geom, cfg, lanes):
-    """노트 추적기. '정교한 캡처'(기본 켜짐, 모든 버튼)를 끄면 기본 추적만"""
-    if cfg.get("precise", True):
-        from .precise import PreciseTracker
-        return PreciseTracker(geom, colors_of(cfg), lanes=lanes)
-    from .tracker import NoteTracker
-    return NoteTracker(geom, colors_of(cfg), lanes=lanes)
+    """노트 추적기: 늘 정교한 추적(precise.py). 예전에 있던 끄는 칸은 없앴고, 설정에 남은 "precise" 값은 보지 않음 (2026-12-28).
+    FADE IN을 골랐으면 그 전용 추적"""
+    if cfg.get("fade_in"):
+        from .fade import FadeTracker, kind_of
+        if kind_of(cfg):
+            return FadeTracker(geom, colors_of(cfg), lanes=lanes, kind=kind_of(cfg), dark=bool(cfg.get("dark_notes")))
+    from .precise import PreciseTracker
+    return PreciseTracker(geom, colors_of(cfg), lanes=lanes)
 
 
 BIG_EFFECT_FRAC = 0.30
@@ -394,7 +420,16 @@ class FrameDump:
         self.geom = dict(geom)
 
     def feed(self, frame, t):
-        self.buf.append((t, frame[self.top:self.bot, ::3].copy()))
+        if self.left <= 0 and not self.pending:           # 더 저장할 수 없음: 매 장 복사할 까닭도 없음
+            if self.buf:
+                self.buf.clear()
+            return
+        f = frame[self.top:self.bot]
+        w = f.shape[1] // 3
+        if w:                                             # f[:, ::3]와 같은 세로줄인데 여섯 배쯤 빠름
+            import cv2
+            f = cv2.resize(f[:, :w * 3], (w, f.shape[0]), interpolation=cv2.INTER_NEAREST)
+        self.buf.append((t, f))
         while self.buf and t - self.buf[0][0] > self.keep:
             self.buf.popleft()
         if self.pending and t > self.pending[0][0] + self.pending[0][2]:
@@ -412,33 +447,57 @@ class FrameDump:
     def _save(self, tr, sel, tag=""):
         import os
         import threading
+        import zipfile
         import numpy as np
         os.makedirs(self.out_dir, exist_ok=True)
         path = os.path.join(self.out_dir, "dump_%d%s.npz" % (int(tr), ("_" + tag) if tag else ""))
         ts = np.array([x[0] for x in sel])
-        fr = np.stack([x[1] for x in sel])
         g = self.geom
 
         def w():
             try:
-                np.savez_compressed(path, t=ts, frames=fr, t_req=tr, step=3, top=self.top,
-                                    geom=np.array([g["x0"], g["x1"], g["top"], g["occl_y"], g["judge_y"]]))
+                # 한 장씩 씀: 1.2초치(60MB 넘음)를 한 덩어리로 묶으면 그동안 화면 읽기가 26ms 멈췄음 (2026-12-30, 치는 중 간헐적인 렉)
+                rest = dict(t=ts, t_req=tr, step=3, top=self.top,
+                            geom=np.array([g["x0"], g["x1"], g["top"], g["occl_y"], g["judge_y"]]))
+                f0 = sel[0][1]
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+                    with z.open("frames.npy", "w", force_zip64=True) as o:
+                        np.lib.format.write_array_header_1_0(o, {"descr": np.lib.format.dtype_to_descr(f0.dtype), "fortran_order": False,
+                                                                 "shape": (len(sel),) + f0.shape})
+                        for _, f in sel:
+                            o.write(f.tobytes())
+                            time.sleep(0.002)
+                    for k, v in rest.items():
+                        with z.open(k + ".npy", "w") as o:
+                            np.lib.format.write_array(o, np.asanyarray(v))
             except Exception:
                 pass
         threading.Thread(target=w, daemon=True).start()
 
 
+def open_cam(monitor=0):
+    """화면 캡처 열기. 0 = 주 모니터: 그래픽카드가 둘이거나 첫 번째 출력이 주 모니터가 아닌 PC에서도 주 모니터를 찾아 연다"""
+    import dxcam
+    m = int(monitor or 0)
+    if m == 0:
+        for d in range(4):
+            try:
+                return dxcam.create(device_idx=d, output_idx=None, output_color="BGR")
+            except (IndexError, RuntimeError):      # 이 그래픽카드에는 주 모니터가 없음 / 그래픽카드가 더 없음
+                continue
+    return dxcam.create(output_idx=m, output_color="BGR")
+
+
 def _run(q, stop_evt, cfg, cmd_q=None):
     import cv2
-    import dxcam
     cv2.setNumThreads(1)       # 그림이 작아 나눠 해도 빨라지지 않고, 스레드를 깨우고 기다리는 데 CPU만 더 씀
-    fix_dxcam()
+    can_wait = "acquire" in fix_dxcam()
     from queue import Empty
     from .config import log_error
-    from .tracker import FastSlowText, FastSlowFinder, JudgeLineWatch, LaneFinder
+    from .tracker import FastSlowText, JudgeLineWatch, LaneFinder
 
     region, geom = _region_and_geom(cfg)
-    cam = dxcam.create(output_idx=int(cfg.get("monitor", 0)), output_color="BGR")
+    cam = open_cam(cfg.get("monitor", 0))
     if cam is None:
         q.put(("error", "화면 캡처 장치를 만들 수 없어요 (모니터 번호 확인)"))
         return
@@ -446,22 +505,23 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     nl = int(cfg["modes"][mode]["lanes"]) if mode in cfg.get("modes", {}) else 6
     # 자동 판별: 분석은 늘 한 가지 레인 수로만 하고(부하 그대로), 내려오는 노트를 보고 버튼이 바뀐 걸 알면 그때 갈아 끼운다.
     # 노트가 위에 나타나자마자 알아내므로 첫 노트가 판정선에 닿기 전에 바뀐다.
+    # 버튼을 직접 골랐어도 늘 확인한다: 고른 버튼은 첫 짐작일 뿐 (골라 둔 것을 잊고 다른 버튼을 치면 그 판이 통째로 틀리게 저장됐음).
+    # 다만 고른 것을 뒤집을 때는 훨씬 확실해야 함 (finder.firm)
     auto = bool(cfg.get("auto_mode"))
     trackers = {nl: make_tracker(geom, cfg, nl)}
-    finder = LaneFinder(geom, colors_of(cfg)) if auto else None
-    det = {"sent": None, "ok": False, "new": False}               # 본체에 알린 레인 수. 곡이 바뀌면 다시 알림
+    finder = LaneFinder(geom, colors_of(cfg))
+    det = {"sent": None, "ok": False, "new": False, "n": 0}               # 본체에 알린 레인 수. 곡이 바뀌면 다시 알림
     cur_n = [nl]
     bias = float(cfg.get("capture_bias_ms", 0.0))
     fstext = FastSlowText(geom, fs_pos_of(cfg))            # 게임 FAST/SLOW 글자 (영점 추천용)
-    seek = [FastSlowFinder(geom) if cfg.get("fs_seek") else None]      # 글자 자리 찾기: 못 읽은 다음 곡에만
     jwatch = JudgeLineWatch(geom, ref=judge_shape_of(cfg))                          # 판정선이 사라지면 곡 끝
     # 진단용 화면 저장은 [설정]의 '진단용 화면 저장'을 켰을 때만 (v0.6.2: 기본 꺼짐).
     # 꺼져 있으면 화면을 모아 두지도 않음 → 프레임마다 복사·압축 저장 부담 없음
     def make_dumper(n_files=40):
         try:
-            from .config import app_dir
+            from .config import app_dir, dump_room
             import os
-            return FrameDump(geom, os.path.join(app_dir(), "dumps"), max_files=n_files)
+            return FrameDump(geom, os.path.join(app_dir(), "dumps"), max_files=min(n_files, dump_room()))
         except Exception:
             return None
     dumper = make_dumper() if (cfg.get("diag_8b") and cmd_q is not None) else None
@@ -471,7 +531,12 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     proc = []
     import sys
     sys.setswitchinterval(0.0005)            # 분석 중에도 캡처 스레드가 바로 깨어나게
-    grabber = Grabber(lambda: cam.grab(region=region))
+
+    def grab_new():
+        """새로 그려진 기어 화면만. 마우스만 움직여도 윈도우가 '바뀜'이라며 옛 그림을 다시 주는데, 거기에 지금 시각을 붙이면 노트가 늦게 온 것처럼 보임"""
+        f = cam.grab(region=region)
+        return None if getattr(getattr(cam, "_duplicator", None), "accumulated_frames", 1) == 0 else f
+    grabber = Grabber(grab_new)
     grabber.full_fn = lambda: cam.grab()
     dup_ = getattr(cam, "_duplicator", None)
     if getattr(dup_, "performance_frequency", 0) and hasattr(dup_, "latest_frame_ticks"):      # dxcam 0.3부터
@@ -479,25 +544,55 @@ def _run(q, stop_evt, cfg, cmd_q=None):
     if int(cfg.get("monitor", 0) or 0) == 0 and sys.platform == "win32":
         grabber.full_fb = gdi_grab_screen
     grabber.on_stage = lambda st: q.put(("cstage", st, time.perf_counter() * 1000.0))
+    # 새 화면이 나왔는지 1초에 1500번 물어보는 대신, 나올 때까지 윈도우 안에서 기다림 (2026-12-31: 묻는 횟수 1/7, 시각 흔들림 0.19→0.01ms).
+    # 10ms마다는 돌아와서 전체 화면 부탁이나 끄라는 말이 왔는지 봄
+    if can_wait:
+        ACQ["wait"], grabber.wait = 10, True
+        ACQ["gap"] = rate_gap(cfg.get("cap_rate"))
     grabber.start()
     seq, skipped = 0, 0
     # 곡 끝 → 결과 화면 숫자 읽기: 노트(확실한 도달)가 100개 넘게 나온 뒤 1.5초 넘게 끊기면 0.4초마다 전체 화면 확인
-    from .gamewin import game_in_front, mine_over_game
-    from .result_ocr import read as read_result, read_mission, read_open, read_center, read_ladder, read_judge_badge, to_1080
+    from .record import difficulty_open
+    from .gamewin import game_box, game_in_front, mine_over_game
+    from .result_ocr import read_button, read as read_result, read_mission, read_open, read_center, read_ladder, read_judge_badge, to_1080
     rs = {"n": 0, "last": None, "next": 0.0, "prev": None, "jtry": 0, "jwait": False, "cover": None,
           "m100": None, "told": False, "g": 0, "r": 0, "vals": None, "tdue": None, "tn": 0,
-          "mid": None, "midp": None, "mids": 0.0, "lad": None}         # 결과 화면 가운데 세 숫자: (멈춘 값, 화면, 가린 창) / 바로 앞에 읽은 값 / 마지막으로 보인 시각
+          "mid": None, "midp": None, "mids": 0.0, "lad": None, "btn": None,
+          "w0": None, "w": 0.0, "wg": 0.0, "saw": False, "blind": False, "said": False, "box": None, "away": 0.0, "hid": False, "end": False,
+          "tfor": None, "twin": False, "tpk": False}      # 이름 다시 읽기: 이미 게임 창만 찍어 본 결과 / 이번에 그렇게 할지 / 그렇게 찍는 중      # w: 곡이 끝난 뒤 결과 화면이 나오는지 지켜본 것 (no_result)
+    # mid 등: 결과 화면 가운데 세 숫자: (멈춘 값, 화면, 가린 창) / 바로 앞에 읽은 값 / 마지막으로 보인 시각
 
     # 분석기 창이 결과 화면 숫자 자리를 가리는지 (1080p 기준 칸): 일반 결과 = 왼쪽 JUDGEMENT DETAILS,
     # 미션 결과 = 오른쪽 원 둘레의 MAX 100% · MAX 1~90% · BREAK. 가린 칸은 읽지 않고 '창을 옮겨 주세요'라고 알림 (rhid).
     # 예전에는 읽는 동안 분석기 창을 화면 캡처에서 숨겼는데, 보안 프로그램이 의심할 만한 동작이라 v0.6.7에서 없앰
     # 칸은 result_ocr가 실제로 읽는 숫자 자리 그대로 (가운데 빈 곳을 가린 창 때문에 안 읽지 않게)
-    from .result_ocr import MISSION_BOX, OPEN_BOX, FREE_BOX, X0, X1, Y0, Y1
-    NUM_AREAS = [[(X0, Y0, X1, Y1)]] + [[b_[:4] for b_ in bs] for bs in (MISSION_BOX, OPEN_BOX, FREE_BOX)]
+    from .result_ocr import MISSION_BOX, OPEN_BOX, OPEN2_BOX, FREE_BOX, X0, X1, Y0, Y1
+    NUM_AREAS = [[(X0, Y0, X1, Y1)]] + [[b_[:4] for b_ in bs] for bs in (MISSION_BOX, OPEN_BOX + OPEN2_BOX, FREE_BOX)]
+
+    mon0 = int(cfg.get("monitor", 0) or 0) == 0
+    from .wincap import Peek
+    peek = Peek()                            # 게임이 다른 창에 가려졌을 때만 씀
+
+    def ask_full():
+        """화면 한 장을 찍어 달라고 함. 창 모드면 그때 게임 창이 있던 곳도 적어 둠"""
+        try:
+            rs["box"] = game_box() if mon0 else None
+        except Exception:
+            rs["box"] = None
+        grabber.full_req = True
+
+    def take_full():
+        """찍힌 화면 (없으면 None). 창 모드면 게임 창만큼만 잘라서: 뒤에서 쓰는 숫자 자리는 모두 게임 화면 기준"""
+        full, grabber.full = grabber.full, None
+        b = rs["box"]
+        return full if full is None or b is None else full[b[1]:b[3], b[0]:b[2]].copy()
 
     def cover_now():
-        """게임 화면을 가리는 분석기 창의 위치. 창이 게임보다 뒤에 있으면 None"""
-        return rs["cover"] if rs["cover"] and mine_over_game() else None
+        """게임 화면을 가리는 분석기 창의 위치 (x, y, w, h, 화면 폭, 화면 높이). 창 모드면 게임 창 기준. 창이 게임보다 뒤에 있으면 None"""
+        c, b = rs["cover"], rs["box"]
+        if not c or not mine_over_game():
+            return None
+        return c if b is None else (c[0] - b[0], c[1] - b[1], c[2], c[3], b[2] - b[0], b[3] - b[1])
 
     def cover_areas():
         """(일반 결과 숫자를 가림, 미션 결과 숫자를 가림, 오픈매치 결과 숫자를 가림, 일반 결과 가운데 숫자를 가림)"""
@@ -517,7 +612,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if rs["jwait"]:
             if grabber.full is None:
                 return
-            full, grabber.full = grabber.full, None
+            full = take_full()
             rs["jwait"] = False
             try:
                 kind = read_judge_badge(full)
@@ -530,7 +625,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             else:
                 rs["jtry"] += 1
         elif not grabber.full_req:
-            grabber.full_req = True
+            ask_full()
             rs["jwait"] = True
     # [기록 저장]이 켜져 있으면 확정된 결과 화면 한 장을 메인으로 넘긴다 (곡이 끝난 뒤 한 번, 플레이 중 부하 없음)
     rec = {"on": bool(cfg.get("record_save", False))}
@@ -550,32 +645,35 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 elif cmd[0] == "dumpmax":
                     if dumper is None:
                         dumper = make_dumper(int(cmd[1]))
-                    elif dumper is not None:
-                        dumper.left = max(dumper.left, int(cmd[1]))
                 elif cmd[0] == "dumpoff":
                     dumper = None
                 elif cmd[0] == "resultwatch":
                     # 캡처가 결과 화면을 읽다가 죽어서 다시 켜짐 → 새 캡처도 바로 결과 화면을 찾게 (곡 끝 상태를 이어받음)
                     rs["n"] = max(rs["n"], 100)
                     rs["last"] = time.perf_counter() * 1000.0 - 4000.0
-                elif cmd[0] == "fsseek":               # 지난 곡에서 게임 글자를 못 읽음 → 다음 곡에서 자리 찾기
-                    if seek[0] is None:
-                        seek[0] = FastSlowFinder(geom)
-                elif cmd[0] == "fsgrab":
-                    if seek[0] is not None:
-                        seek[0].pick(cmd[1])
+                    rs["blind"] = True                     # 캡처가 꺼져 있던 동안 결과 화면이 지나갔을 수 있음
+                elif cmd[0] == "fsseek":               # 지난 곡에서 게임 글자를 못 읽음 (글자를 옮겼을 수 있음) → 자리를 다시 찾기
+                    fstext.known = False
+                elif cmd[0] == "relearn":              # 게임이 써 준 버튼과 레인 수가 달랐음
+                    finder.forget()
+                elif cmd[0] == "rate":
+                    ACQ["gap"] = rate_gap(cmd[1]) if can_wait else 0.0
                 elif cmd[0] == "recsave":
                     rec["on"] = bool(cmd[1])
                 elif cmd[0] == "rcover":
                     rs["cover"] = cmd[1]
-                elif cmd[0] == "title":            # 곡 이름을 못 읽음(알림창에 가림 등) → 0.5초 뒤 결과 화면을 다시 찍어 보냄
+                elif cmd[0] == "title":            # 곡 이름을 못 읽음(알림창에 가림 등) → 결과 화면을 다시 찍어 보냄
                     if rs["vals"] is not None:
-                        rs["tdue"], rs["tn"] = time.perf_counter() * 1000.0 + 500.0, 0
+                        # 처음 한 번은 바로, 게임 창만 (위에 뜬 다른 프로그램의 알림은 안 찍힘). 그래도 못 읽으면 1.5초마다 화면 그대로
+                        rs["twin"], rs["tfor"] = rs["tfor"] is not rs["vals"], rs["vals"]
+                        rs["tdue"], rs["tn"] = time.perf_counter() * 1000.0 + (0.0 if rs["twin"] else 1500.0), 0
                 elif cmd[0] == "reopen":
                     # 버려진 도달이 키 입력과 맞음(본체 판단) → 곡이 시작된 것: 다시 받는다
                     if jwatch.reopen():
-                        if not use_mid(time.perf_counter() * 1000.0, late=True):
+                        if not use_mid(time.perf_counter() * 1000.0, late=True) and not jwatch.gone():
                             drop_pics(True)
+                            no_result(time.perf_counter() * 1000.0)
+                            rs["btn"] = None              # 앞 곡 화면에서 읽은 버튼 글자를 새 곡 결과에 쓰지 않음
                         q.put(("songstart", cmd[1] if len(cmd) > 1 else 0.0, "keys"))
                         det["sent"], det["new"] = None, True
                         rs["jtry"], rs["jwait"] = 0, False
@@ -595,32 +693,37 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if now < rs["tdue"]:
             return
         if rs["tn"] % 2 == 0:                     # 새로 찍어 달라고 함
-            grabber.full, grabber.full_req = None, True
+            grabber.full, peek.im = None, None
+            rs["tpk"] = rs["twin"] or not game_in_front()
+            (peek.ask if rs["tpk"] else ask_full)()
             rs["tn"] += 1
             return
-        full = grabber.full
+        full = peek.take() if rs["tpk"] else take_full()
         if full is None:
+            if rs["tpk"] and not peek.busy() and not peek.works():      # 게임 창만 찍을 수 없음 (최소화·예전 윈도우): 화면 그대로 다시
+                rs["twin"], rs["tn"], rs["tdue"] = False, rs["tn"] + 1, now + 1000.0
+                if rs["tn"] >= 6:
+                    rs["tdue"] = rs["vals"] = None
             return
-        grabber.full = None
         rs["tn"] += 1
         try:
             small = to_1080(full)
-            same = game_in_front() and rs["vals"] in (read_result(small, False), read_open(small, False), read_center(small, False))
+            same = (rs["tpk"] or game_in_front()) and rs["vals"] in (read_result(small, False), read_open(small, False), read_center(small, False))
         except Exception:
             same = False
         if same:
-            q.put(("title", full, cover_now()))
+            q.put(("title", full, None if rs["tpk"] else cover_now()))
             rs["tdue"] = None
         elif rs["tn"] < 6:                        # 화면이 바뀌는 중이거나 잠깐 다른 창: 두 번 더
             rs["tdue"] = now + 1000.0
         else:
             rs["tdue"] = rs["vals"] = None
 
-    pics = {"b": [], "next": 0.0}              # 결과를 아직 못 읽은 화면들 (JPEG, 최대 6장): 끝내 못 읽으면 왜 못 읽었는지 보려고 남김
+    pics = {"b": [], "next": 0.0}              # 결과를 아직 못 읽은 화면들 (JPEG, 최대 12장): 끝내 못 읽으면 왜 못 읽었는지 보려고 남김
 
     def keep_pic(full, now):
         """곡 끝 4초 뒤부터 2초마다 한 장. [기록 저장]이 켜져 있고 게임이 앞에 있을 때만 (부르는 쪽에서 확인)"""
-        if not rec["on"] or len(pics["b"]) >= 6 or now < pics["next"] or now - rs["last"] < 4000.0:
+        if not rec["on"] or len(pics["b"]) >= 12 or now < pics["next"] or now - rs["last"] < 4000.0:
             return
         import cv2
         pics["next"] = now + 2000.0
@@ -636,11 +739,22 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if send and b:
             q.put(("upics", b))
 
+    def no_result(now):
+        """앞 판에 결과 화면이 없었던 것이 확실하면(중간에 나감·재시작) 본체에 알림: 그 판은 저장하지 않는다.
+        게임 화면을 1.5초 넘게 못 본 적이 있거나(다른 창·분석기 창에 가림·캡처가 다시 켜짐) 숫자가 한 번이라도 보였으면 알리지 않음"""
+        if rs["last"] is None or rs["blind"] or rs["saw"]:
+            return
+        if rs["w0"] is None:                      # 지켜볼 틈도 없이 다시 시작함: 결과 화면이 나올 시간이 없었음
+            ok = now - rs["last"] < 6000.0
+        else:
+            ok = max(rs["wg"], now - rs["w"]) <= 1500.0
+        if ok:
+            q.put(("nores", now, rs["last"]))
+
     def new_song():
         """곡이 끝남: 다음 곡의 버튼을 새로 알아내서 알림"""
-        det.update(sent=None, ok=False, new=False)
-        if finder is not None:
-            finder.reset()
+        det.update(sent=None, ok=False, new=False, n=0)
+        finder.reset()
 
     def done(kind, vals, full, opened, now, cover, late=False):
         """결과 확정 → 본체에 알림. late: 다음 곡이 이미 시작됨 (판정선 상태는 건드리지 않음)"""
@@ -654,7 +768,8 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if closed:                              # 판정선으로 곡 끝을 못 알아챈 판
             q.put(("songend", now))
             new_song()
-        q.put((kind, vals, now, full if rec["on"] else None, opened, cover))
+        button, rs["btn"] = rs["btn"] if kind == "result" else None, None
+        q.put((kind, vals, now, full if rec["on"] else None, opened, cover, button))
         if closed and not jwatch.shape_ok() and jwatch.reopen():
             # 판정선 모양을 믿을 수 없으면 다음 곡 시작을 그것으로 못 알아챔(앞부분 노트가 버려짐) → 기다리지 않고 바로 새 곡으로
             q.put(("songstart", now, "result"))
@@ -679,31 +794,48 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if rs["mid"] is not None and now - rs["mids"] > 1500.0:
             use_mid(now)
             return
-        if now - rs["last"] > 120000.0:          # 2분 넘게 결과 화면을 못 찾으면 포기
+        if rs["w0"] is None:
+            rs["w0"] = rs["w"] = now
+        if jwatch.ended and not rs["said"] and now - rs["w0"] > 20000.0:      # 20초를 지켜봐도 결과 화면이 없음: 중간에 나간 판
+            rs["said"] = True
+            no_result(now)
+        if now - rs["last"] - rs["away"] > 120000.0:          # 2분 넘게 결과 화면을 못 찾으면 포기 (게임 화면을 볼 수 없던 시간은 빼고)
             q.put(("rstat", rs["g"], rs["r"]))
             if use_mid(now):
                 return
             drop_pics(True)
-            q.put(("rfail", now, rs["n"]))      # 본체가 '결과 화면을 못 읽었어요' 안내 (v0.6.2)
+            no_result(now)
+            q.put(("rfail", now, rs["n"], rs["g"], rs["r"], rs["told"]))      # 본체가 '결과 화면을 못 읽었어요' 안내 (v0.6.2)
             rs["n"], rs["jtry"] = 0, 0
             rs["m100"], rs["told"] = None, False
             return
-        full = None
-        if grabber.full is not None:
-            full, grabber.full = grabber.full, None
+        full, hid = take_full(), False
         cn, cm, co, cc = cover_areas()
+        pk = peek.take()
+        if pk is not None:                        # 가려진 게임 창에서 받은 그림: 가린 창이 안 찍히므로 모든 칸을 읽을 수 있음
+            full, hid, cn, cm, co, cc = pk, True, False, False, False, False
+        elif (cn or cm or co or cc) and peek.works():
+            full = None                           # 디맥냥이 창이 숫자를 가림: 게임 창만 따로 받아서 봄
+            if now >= rs["next"]:
+                peek.ask()
+                rs["next"] = now + 1000.0
+            return
         if (cn or co) and not rs["told"] and now - rs["last"] > 10000.0:
             rs["told"] = True                     # 10초가 지나도 못 읽음: 창이 왼쪽 숫자 자리에 있다고 알림
             q.put(("rhid", now, "왼쪽"))
         if full is None and now >= rs["next"] and not grabber.full_req:
             if not game_in_front():               # 다른 창을 보는 중 (인터넷 글의 결과 사진을 읽지 않게)
-                rs["next"], rs["prev"] = now + 400.0, None
+                peek.ask()                        # 게임 창의 그림만 따로 받음 (2026-12-30: 알트탭하면 결과를 못 읽던 것)
+                if not peek.works():              # 최소화했거나 이 윈도우에서 안 됨: 돌아올 때까지 기다림
+                    rs["prev"] = None
+                    rs["away"] += 1000.0
+                rs["next"] = now + 1000.0
                 return
-            grabber.full_req = True
+            ask_full()
             rs["next"] = now + 400.0
         if full is None:
             return
-        if not game_in_front():                   # 찍는 사이에 다른 창으로 넘어감
+        if not hid and not game_in_front():       # 찍는 사이에 다른 창으로 넘어감
             rs["prev"] = None
             return
         kind = "result"
@@ -724,7 +856,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                     kind, vals = "lresult", lv
         except Exception:
             log_error("결과 화면 읽기")
-            vals = None
+            vals, small = None, None
         rs["g"] += 1
         mid = None
         if kind == "result" and not opened and (vals is None or len(vals) == 12) and not cc:
@@ -732,18 +864,30 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                 mid = read_center(small, False)
             except Exception:
                 log_error("결과 가운데 숫자 읽기")
+        if kind == "result" and not opened and (vals or mid):
+            # 게임이 써 준 버튼: 결과 화면을 볼 때마다 읽어 둔다. 결과를 빨리 넘기면 마지막에 찍은 화면은 어두워지는 중이라 글자를 못 읽음
+            try:
+                rs["btn"] = read_button(small, False) or rs["btn"]
+            except Exception:
+                log_error("버튼 글자 읽기")
         if mid is not None:
             if mid == rs["midp"]:
-                rs["mid"] = (mid, full, cover_now())
+                rs["mid"] = (mid, full, None if hid else cover_now())
             elif rs["mid"] is not None and rs["mid"][0] != mid:
                 rs["mid"] = None                  # 아직 올라가는 중이던 값: 새 값이 두 번 나올 때까지 모르는 것으로
             rs["midp"], rs["mids"] = mid, now
+            rs["saw"] = True
             if vals is None:
                 rs["prev"] = None
                 rs["next"] = now + 200.0          # 곧 표가 나오거나 화면이 넘어감: 조금 더 자주 봄
                 rs["r"] += 1
                 return
         rs["r"] += vals is not None
+        if small is not None and not (cn or cm or co or cc):       # 결과 화면이 떠 있었다면 보였을 화면
+            rs["wg"], rs["w"] = max(rs["wg"], now - rs["w"]), now
+        rs["saw"] = rs["saw"] or vals is not None or mid is not None
+        if vals is None and small is not None and not rs["saw"]:
+            rs["saw"] = difficulty_open(small) is not None         # 숫자가 올라가는 중에 넘긴 결과 화면: 중간에 나간 판이 아님
         if vals is None:
             rs["prev"] = None
             keep_pic(full, now)
@@ -760,7 +904,7 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                     q.put(("rhid", now, "오른쪽"))
                 rs["m100"] = m100
             return
-        if kind == "lresult" and (vals["round"], vals["L"], vals["R"]) == rs["lad"]:
+        if kind == "lresult" and (vals["round"], vals["L"]) == rs["lad"]:       # (상대 점수는 늦게 나오기도 해서 안 견줌)
             return                                # 앞 라운드 점수 줄이 그대로 보임: 이번 라운드 점수가 아직 안 나옴
         # 확정: 표와 가운데 숫자가 서로 맞으면 한 화면으로 충분, 하나만 보이면 두 번 연속 같을 때.
         # 서로 다르면 합이 작은 쪽이 틀린 것 (올라가는 중이거나 다른 창에 앞자리가 잘린 값은 늘 작음)
@@ -768,13 +912,18 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         if (ref is not None and ref == [vals[0], sum(vals[1:11]), vals[11]]) or (
                 vals == rs["prev"] and (ref is None or sum(ref) <= sum(vals))):
             if kind == "lresult":
-                rs["lad"] = (vals["round"], vals["L"], vals["R"])
-            done(kind, vals, full, opened, now, cover_now())
+                rs["lad"] = (vals["round"], vals["L"])
+            done(kind, vals, full, opened, now, None if hid else cover_now())
         else:
             rs["mids"] = now
             rs["prev"] = vals
 
+    REST_MS = 30.0               # 플레이 화면이 아닐 때 노트를 살피는 간격
+    wake_t = look_t = -1e9       # 이때까지는 모두 봄 / 마지막으로 살핀 시각
+    hid = [False, -1e9]          # 게임 창이 안 보임 / 마지막으로 확인한 시각
+    by_front = mon0 and bool(cfg.get("focus_only", True))      # 게임 창이 아닐 때의 키도 받도록 설정했으면 창을 안 따짐
     hb_sent = [0.0]
+    btn_ok, got_t = False, -1e9          # 버튼이 확실해져 그만 보는 중 / 마지막 확실한 도달
     while not stop_evt.is_set():
         check_result()
         check_title()
@@ -798,21 +947,34 @@ def _run(q, stop_evt, cfg, cmd_q=None):
         t = tf * 1000.0 + bias
         got = False
         gate = jwatch.ended          # 곡이 끝나 판정선이 없는 동안: 화면에 잡히는 것은 노트로 치지 않음 (결과 화면 전환 그림 등)
+        # 게임 창이 꺼졌거나 다른 창에 가렸으면 쉼 (바탕화면의 글자를 노트로 읽지도 않음).
+        # 플레이 화면이 아닌 것이 확실하면 30ms마다 한 장만 살핌. 무엇이 내려오면(모르는 기어 스킨일 수 있음) 바로 모두 봄 (2026-12-31)
+        if by_front and not 0.0 <= t - hid[1] < 250.0:
+            was, hid[0], hid[1] = hid[0], not game_in_front(), t
+            if was and not hid[0]:               # 게임으로 돌아옴: 나가기 전에 보던 노트는 이미 없음
+                trackers = {k_: make_tracker(geom, cfg, k_) for k_ in trackers}
+                wake_t, btn_ok = t + 500.0, False
+        rest = hid[0] or (t > wake_t and 0.0 <= t - look_t < REST_MS and jwatch.away(t))
+        if not rest:
+            look_t = t
         n_gated = 0                  # 그동안 버린 확실한 도달 수 (꾸준히 나오면 곡이 다시 시작된 것으로 봄)
-        if finder is not None:
-            # 정하기 전에는 12ms마다, 정한 뒤에는 0.1초마다 (틀렸으면 바로잡게)
-            g_ = finder.feed(frame, t, 12.0 if det["sent"] is None or finder.count < finder.NEED else 100.0)
-            if g_ is not None:
-                det["ok"] = True                 # 이번 곡에서 버튼을 알아냄 (곡 시작을 확인하는 동안에도)
-                if g_ != cur_n[0]:
-                    cur_n[0] = g_
-                    trackers = {g_: make_tracker(geom, cfg, g_)}
-                # 결과 화면을 아직 못 읽었으면 노트가 확실히 많이 보일 때만 (앞 곡 결과가 다른 버튼으로 저장되지 않게)
-            if (det["ok"] and not gate and cur_n[0] != det["sent"]
-                    and (det["new"] or rs["n"] < 100 or finder.count >= 15)):
-                det["sent"], det["new"] = cur_n[0], False
-                q.put(("lanes", cur_n[0], t))
-        for lanes, tr in trackers.items():
+        # 정하기 전에는 12ms마다, 정한 뒤에는 0.1초마다 (틀렸으면 바로잡게). 확실해지면 그만 보고, 새 곡이거나 노트가 2초 끊기면
+        # 다시 봄 (버튼을 바꾸려면 곡을 나가야 하므로 그동안 노트가 끊김)
+        if det["sent"] is None or not finder.sure or not 0.0 <= t - got_t < 2000.0:
+            btn_ok = False
+        g_ = None if rest or btn_ok else finder.feed(frame, t, 12.0 if det["sent"] is None or finder.count < finder.NEED else 100.0)
+        if g_ is not None and (auto or g_ == cur_n[0] or finder.firm):
+            btn_ok = g_ == det["sent"] and finder.firm
+            det["ok"] = True                 # 이번 곡에서 버튼을 알아냄 (곡 시작을 확인하는 동안에도)
+            if g_ != cur_n[0]:
+                cur_n[0] = g_
+                trackers = {g_: make_tracker(geom, cfg, g_)}
+            # 결과 화면을 아직 못 읽었으면 노트가 확실히 많이 보일 때만 (앞 곡 결과가 다른 버튼으로 저장되지 않게)
+        if (det["ok"] and not gate and cur_n[0] != det["sent"]
+                and (det["new"] or rs["n"] < 100 or finder.count >= 15)):
+            det["sent"], det["new"] = cur_n[0], False
+            q.put(("lanes", cur_n[0], t))
+        for lanes, tr in (() if rest else trackers.items()):
             evs = tr.update(frame, t)
             if gate:
                 n_gated = max(n_gated, sum(1 for e_ in evs if e_[2] >= 1))
@@ -824,10 +986,20 @@ def _run(q, stop_evt, cfg, cmd_q=None):
             for (ch, ta, conf, is_long), nid in zip(evs, tr.last_ids):
                 q.put(("arr", lanes, ch, ta, conf, bool(is_long), nid))
                 if conf >= 1:
-                    got = True
+                    got, got_t = True, t
                     rs["n"] += 1
-                    rs["last"] = time.perf_counter() * 1000.0
+                    if det["sent"] is None and det["n"] >= 0:
+                        det["n"] += 1
+                        if det["n"] >= 40:       # 노트가 이만큼 지나도록 버튼을 확인 못 함: 짐작인 채로 조용히 넘어가지 않고 알림
+                            det["n"] = -1
+                            q.put(("lanes", None, t))
+                    now_ = time.perf_counter() * 1000.0
+                    if (rs["n"] > 100 and rs["w0"] is not None and not rs["saw"] and not rs["blind"] and not rs["end"] and jwatch.shape_ok()
+                            and max(rs["wg"], now_ - rs["w"]) <= 1500.0):
+                        q.put(("norest", rs["last"]))      # 노트가 끊긴 동안 기어가 한 번도 안 사라졌고 결과 화면도 없었음 (쉬는 곳이거나 빠르게 다시 시작)
+                    rs["last"], rs["away"], rs["end"] = now_, 0.0, False
                     rs["m100"], rs["told"] = None, False
+                    rs["w0"], rs["wg"], rs["saw"], rs["blind"], rs["said"] = None, 0.0, False, False, False
             if tr.vchanges:
                 for tv, v0, v1 in tr.vchanges:
                     q.put(("vchg", lanes, tv, v0, v1))
@@ -842,43 +1014,46 @@ def _run(q, stop_evt, cfg, cmd_q=None):
                     q.put(("jump", tw))
                 s2.jumps = []
             pr = tr.predictions(t)
+            if pr or evs or getattr(tr, "last_blobs", None):      # 노트처럼 생긴 것이 움직임 (제자리 그림은 이미 빠져 있음)
+                wake_t = t + 500.0
             if (pr or evs) and not gate:
                 # (게임 FAST/SLOW 글자가 떠 있어도 예상은 안 틀어짐: 글자를 그려 넣은 화면과 비교해 99%가 0.1ms 안)
                 q.put(("pred", lanes, [(x[0], x[1], x[2], bool(x[3]), bool(x[4]) if len(x) > 4 else False) for x in pr]))
         try:
-            tr0_ = trackers.get(cur_n[0]) or next(iter(trackers.values()))
-            covered = jwatch.cover_from(getattr(tr0_, "last_blobs", ()), t)
-            jev = jwatch.feed(frame, t, got, covered, n_gated)
+            jev = None
+            if got or not jwatch.idle(t):
+                tr0_ = trackers.get(cur_n[0]) or next(iter(trackers.values()))
+                covered = not rest and jwatch.cover_from(getattr(tr0_, "last_blobs", ()), t)
+                jev = jwatch.feed(frame, t, got, covered, n_gated)
         except Exception:
             log_error("판정선 보기")
             jev = None
         if jev == "end":
-            q.put(("songend", t))
+            q.put(("songend", t, jwatch.gone()))
+            rs["end"] = True
             new_song()
             if rs["n"] >= 100 and rs["last"] is not None:      # 결과 화면 확인을 바로 시작
                 rs["last"] = min(rs["last"], time.perf_counter() * 1000.0 - 1500.0)
         elif jev == "start":
-            if not use_mid(time.perf_counter() * 1000.0, late=True):      # 앞 곡 결과가 남아 있으면 새 곡을 알리기 전에 먼저
+            if not use_mid(time.perf_counter() * 1000.0, late=True) and not jwatch.gone():      # 앞 곡 결과가 남아 있으면 새 곡을 알리기 전에 먼저
                 drop_pics(True)                       # 앞 곡 결과를 못 읽은 채 다음 곡이 시작됨
+                no_result(time.perf_counter() * 1000.0)
             q.put(("songstart", t, jwatch.start_kind))
             if rs["last"] is not None:
                 rs["last"] = max(rs["last"], time.perf_counter() * 1000.0)
             det["sent"], det["new"] = None, True       # 새 곡이 시작됨: 알아낸 버튼을 바로 알림
             q.put(("rstat", rs["g"], rs["r"]))        # 앞 곡 결과 화면을 몇 번 찍고 몇 번 읽었는지 (진단용)
             rs["g"] = rs["r"] = 0
+            if rs["mid"] is None:
+                rs["btn"] = None
             rs["jtry"], rs["jwait"] = 0, False
-        for kind, te in fstext.feed(frame, t):
+        for kind, te in (() if rest else fstext.feed(frame, t)):
             q.put(("fstext", kind, te))
-        if seek[0] is not None:
-            if not gate:
-                seek[0].feed(frame, t)
-            elif not seek[0].step() and seek[0].looked:      # 곡이 끝났고 남긴 그림을 다 봄
-                found = seek[0].result()
-                if found is not None:
-                    q.put(("fspos", found))
-                    seek[0] = None
-                    if found:
-                        fstext = FastSlowText(geom, found)
+        if not gate:
+            fstext.seek(frame, t)
+        if fstext.found is not None:
+            q.put(("fspos", fstext.found))
+            fstext.found = None
         if dumper is not None:
             dumper.feed(frame, t)
             drain_cmds()
@@ -909,9 +1084,8 @@ def _run(q, stop_evt, cfg, cmd_q=None):
 
 def grab_fullscreen(monitor=0):
     """보정 도구용 전체 화면 1장."""
-    import dxcam
     fix_dxcam()
-    cam = dxcam.create(output_idx=int(monitor), output_color="BGR")
+    cam = open_cam(monitor)
     img = None
     for _ in range(50):
         img = cam.grab()

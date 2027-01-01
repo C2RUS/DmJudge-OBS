@@ -14,11 +14,12 @@ from .tracker import NoteTracker, _line, _NID, med
 
 
 class _Tr:
-    __slots__ = ("ch", "p", "n", "miss", "h", "long", "last_t", "seen", "nid", "ref")
+    __slots__ = ("ch", "p", "n", "miss", "h", "long", "last_t", "seen", "nid", "ref", "y0", "t0")
 
     def __init__(self, ch, p, h, long, t, ref):
         self.ch, self.p, self.h, self.long, self.last_t, self.ref = ch, p, h, long, t, ref
         self.n, self.miss, self.seen, self.nid = 1, 0, False, next(_NID)
+        self.y0, self.t0 = 0.0, t                         # 처음 본 화면 자리와 시각. 노트 높이만큼 스스로 내려온 뒤에는 t0 = None (믿음)
 
 
 class Second:
@@ -33,16 +34,22 @@ class Second:
         self.jumps = []                                   # 밀린 화면을 따라잡은 시각 (기록용)
         self.vr = 0.0                                     # 천천히 따라가는 빠르기 — _front용
         self.un = []                                      # 스크롤을 아직 믿을 수 없는 동안 본 화면들 (시각, 덩어리) — _relock용
+        self.back = []                                    # 속도를 모르는 동안 본 화면들 — _boot용
         self.live = 0                                     # 바로 앞 화면에서 본 노트 중 이번 화면에도 보여야 할 수
         self.gone = None                                  # 보이던 노트가 한 화면 만에 모두 사라진 시각 (아직 확인 중)
         self.wipes = []                                   # 확인된 것: 빠른 재시작이면 판정선은 그대로인 채 노트만 모두 사라짐
 
+    GAP = 12.0                                            # 속도를 잴 때 견주는 화면 사이 (ms). 60Hz 한 장(16.7)보다 짧게
+
     def _boot(self, obs, t):
-        """속도를 모를 때: 앞 화면과 같은 자리 덩어리들이 함께 움직인 거리"""
-        if self.prev is None or not 0 < t - self.prev[0] < 100:
+        """속도를 모를 때: 앞 화면과 같은 자리 덩어리들이 함께 움직인 거리.
+        주사율이 높으면 바로 앞 화면과는 1px 남짓밖에 안 달라 움직인 줄 몰랐음 (240Hz 배속 1.0, 360Hz 배속 1.5까지 노트를 모두 놓침, 2026-12-29)
+        → 늘 GAP ms 넘게 떨어진 화면과 견줌 (60Hz에서는 바로 앞 화면)"""
+        prev = next((b for b in reversed(self.back) if t - b[0] >= self.GAP), self.prev)
+        if prev is None or not 0 < t - prev[0] < 100:
             return
-        lim, dt = 0.25 * (self.g["occl_y"] - self.g["top"]), t - self.prev[0]
-        ds = sorted((y - y0) / dt for ch, y, *_ in obs for c0, y0, *_ in self.prev[1] if c0 == ch and 1.0 < y - y0 < lim)
+        lim, dt = 0.25 * (self.g["occl_y"] - self.g["top"]), t - prev[0]
+        ds = sorted((y - y0) / dt for ch, y, *_ in obs for c0, y0, *_ in prev[1] if c0 == ch and 1.0 < y - y0 < lim)
         if ds:
             best = max(ds, key=lambda d: sum(abs(d - x) < 0.06 * d for x in ds))
             near = [x for x in ds if abs(x - best) < 0.06 * best]
@@ -58,6 +65,8 @@ class Second:
             return None
         cur = [o for o in obs if not o[4]]
         if not cur:
+            return None
+        if self.un and 0 <= t - self.un[-1][0] < self.GAP:            # 주사율이 높아도 같은 시간(0.15초)을 보게
             return None
         self.un = [u for u in self.un if t - u[0] <= 150.0][-9:] + [(t, cur)]
         if len(self.un) < 5:
@@ -106,6 +115,10 @@ class Second:
                 self.lost, self.seen = 0, None
         old = self.prev[1] if self.prev else []
         self.prev = (t, obs)
+        if self.v is None or self.lost:
+            self.back = [b for b in self.back if t - b[0] < 100.0] + [self.prev]
+        elif self.back:
+            self.back = []
         relock = self._relock(obs, t)
         if relock:                                        # 틀린 속도로 등록한 것은 버리고, 가림선을 지난 노트만 둠
             self.tr = [k for k in self.tr if k.p + self.G > g["occl_y"]]
@@ -121,7 +134,10 @@ class Second:
         # 화면은 뒤로 가지 않으므로 마지막으로 확인한 자리보다 앞이기만 하면 됨. 못 본 시간이 길수록 앞쪽도 넓게
         ts, gs = self.seen or (self.t, G0)
         lo, hi = gs - pred - 3.0, 1.2 * v * dt + 8.0 + 0.25 * v * (self.t - ts)
-        allc = [(y - k.p - pred, i, k) for i, (ch, y, *_) in enumerate(obs) for k in by.get(ch, ()) if y - k.p - pred >= lo]
+        # 처음 본 뒤로 스스로 내려온 적이 없는 것은 노트가 아님 (판정 글자 MAX 70%·80%의 초록을 사이드로 봄). 일찍 쳐서 노트가 사라진 뒤 화면에
+        # 그 글자만 남으면 스크롤이 거기 붙잡혀 도달이 100ms 넘게 늦어졌음 (2026-12-30, 4B)
+        allc = [(y - k.p - pred, i, k) for i, (ch, y, *_) in enumerate(obs) for k in by.get(ch, ())
+                if y - k.p - pred >= lo and (k.t0 is None or y - k.y0 >= 0.5 * v * (t - k.t0))]
         cand = [c for c in allc if c[0] <= hi]
         jump = False
         if not cand and allc:
@@ -176,6 +192,8 @@ class Second:
             k.p = (k.p * m + (y - G)) / (m + 1)
             k.n += 1
             k.last_t = t
+            if k.t0 is not None and y - k.y0 >= k.h:
+                k.t0 = None                               # 화면이 끊겨 시간만 지나가도 진짜 노트를 버리지 않게
             if lg and not k.long:
                 k.long, k.h = True, head(ch)
             elif not k.long and not ct:
@@ -203,6 +221,7 @@ class Second:
                     continue
             if y <= lim or obs[i] is relock:
                 self.tr.append(_Tr(ch, y - G, h, lg, t, ref))
+                self.tr[-1].y0 = y
                 if obs[i] is relock:                      # 이미 여러 화면에서 본 노트
                     self.tr[-1].n = 4
         out, keep = [], []
@@ -217,7 +236,7 @@ class Second:
                 k.miss += 1
                 if k.miss > max(4, k.n):
                     continue
-            tgt = J - k.p + k.h / 2.0
+            tgt = J - k.p + self.lift(k)
             if G0 < tgt <= G:
                 ta = self.t + (tgt - G0) / (G - G0) * dt
                 f = self._fit(t, 100.0)
@@ -300,6 +319,7 @@ class PreciseTracker(NoteTracker):
         c["v_min"] = min(int(c.get("v_min", 140)), 90)    # 어두운 노트도 봄 (설정의 '어두운 노트'와 같은 기준)
         super().__init__(geom, c, lanes)
         self.second = Second(self.g)
+        self.second.lift = self.lift
 
     def update(self, frame, t):
         super().update(frame, t)
@@ -318,7 +338,7 @@ class PreciseTracker(NoteTracker):
         for k in s.tr:
             if k.ref or k.n < 3 or k.n < k.miss:
                 continue
-            dt = (self.g["judge_y"] - k.p + k.h / 2.0 - G) / v
+            dt = (self.g["judge_y"] - k.p + self.lift(k) - G) / v
             if -30.0 < dt < horizon:
                 out.append((k.nid, k.ch, t + dt, k.long, rel and k.n >= 5))
         return out

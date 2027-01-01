@@ -10,8 +10,9 @@ import base64
 import json
 import threading
 
+from .ind_render import base_size, to_png
+
 DEFAULT_PORT = 8777
-FALLBACK_GEAR_W = 500     # 영역 보정 전이면 1080p 기본 기어 폭으로 계산
 
 PAGE = b"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><title>DmJudge indicator</title>
@@ -39,17 +40,6 @@ def obs_opts(cfg):
     return o
 
 
-def base_size(cfg):
-    """기존 디맥냥이의 게임 위 인디케이터와 똑같은 크기 (기어 폭 × 막대 폭 비율, 높이 58 + 글자 크기)"""
-    from .capture import indicator_size
-    from .ind_state import opts_of, side_w
-    o = opts_of(cfg)
-    g = cfg.get("geometry")
-    fw = (g["x1"] - g["x0"]) if g else FALLBACK_GEAR_W
-    w = int(fw * max(0.2, min(1.5, float(o["width_frac"]))))
-    return max(40, w) + 2 * side_w(o), int(indicator_size(o)[1])
-
-
 def obs_scale(cfg):
     try:
         return max(0.5, min(4.0, float(obs_opts(cfg).get("scale", 1.0))))
@@ -62,31 +52,6 @@ def obs_size(cfg):
     bw, bh = base_size(cfg)
     sc = obs_scale(cfg)
     return max(8, int(round(bw * sc))), max(8, int(round(bh * sc)))
-
-
-def to_png(canvas, size=None):
-    """ind_render.Canvas(premultiplied RGBA) → 투명 PNG 바이트.
-    size가 다르면 프로그램 안에서 크기를 바꾼다: 줄일 때는 면적 평균(INTER_AREA)이라
-    얇고 옅은 선도 사라지지 않는다 (OBS에서 줄이면 얇은 선이 지워짐)."""
-    import cv2
-    import numpy as np
-    p = canvas.px
-    if size is not None and (size[0], size[1]) != (p.shape[1], p.shape[0]):
-        interp = cv2.INTER_AREA if size[0] < p.shape[1] else cv2.INTER_LINEAR
-        p = cv2.resize(p, (int(size[0]), int(size[1])), interpolation=interp)   # premultiplied 상태로 (가장자리 정확)
-    a = p[..., 3]
-    d, clear = np.maximum(a, 1e-6), a <= 1e-6
-    out = np.empty(p.shape, np.uint8)
-    for i, k in enumerate((2, 1, 0, 3)):                       # BGRA (straight alpha)
-        v = a * 255.0 if k == 3 else p[..., k] / d * 255.0
-        v += 0.5
-        if k != 3:
-            v[clear] = 0.5
-        out[..., i] = np.clip(v, 0, 255, out=v)
-    ok, buf = cv2.imencode(".png", out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-    if not ok:
-        raise RuntimeError("PNG 변환 실패")
-    return buf.tobytes()
 
 
 class _Hub:
@@ -141,6 +106,9 @@ def _make_handler(hub):
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
                 return self._send(PAGE, "text/html; charset=utf-8")
+            if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":      # 다른 웹페이지가 몰래 붙어 자리를 차지하지 않게
+                self.send_error(403)
+                return
             if path == "/frame.png":
                 with hub.cond:
                     b = hub.b64
@@ -199,6 +167,8 @@ class ObsIndicator:
         self._job = None
         self._stop = False
         self._wthread = None
+        self._ending = None                       # 끄는 중인 서버
+        self._again = 0.0                         # 이때까지는 다시 열어 보지 않음
 
     # ------------------------------------------------------------ 서버
     @property
@@ -212,18 +182,37 @@ class ObsIndicator:
     def start(self):
         if self.httpd is not None:
             return True
+        import time
+        if time.monotonic() < self._again:       # 방금 못 열었음: 화면을 그릴 때마다 다시 열어 보지 않음
+            return False
         from http.server import ThreadingHTTPServer
-        base = int(obs_opts(self.cfg).get("port", DEFAULT_PORT))
+        from socketserver import TCPServer
+        if self._ending is not None:             # 방금 끈 서버가 번호를 놓을 때까지 (안 그러면 주소가 바뀜)
+            self._ending.join(timeout=1.0)
+            self._ending = None
+
+        class Server(ThreadingHTTPServer):
+            allow_reuse_address = False          # 윈도우에서는 켜 두면 다른 프로그램이 쓰는 번호도 열려서 엉뚱한 쪽이 받음
+
+            def server_bind(self):               # 원래 것은 이 PC의 이름을 네트워크에 물어봐서, 인터넷 설정에 따라 창이 몇 초씩 멈춤
+                TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+        try:
+            base = max(1024, min(65525, int(obs_opts(self.cfg).get("port", DEFAULT_PORT))))
+        except (TypeError, ValueError):
+            base = DEFAULT_PORT
+        self.base = base                         # 원래 쓰려던 번호: 다르면 OBS에 넣어 둔 주소가 안 맞음을 알림
         hub = _Hub()
         last_err = None
         for port in range(base, base + 10):     # 다른 프로그램이 쓰고 있으면 다음 번호
             try:
-                httpd = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(hub))
+                httpd = Server(("127.0.0.1", port), _make_handler(hub))
                 break
             except OSError as e:
                 last_err = e
         else:
             self.error = "OBS 서버를 열 수 없어요 (포트 %d~%d 사용 중): %s" % (base, base + 9, last_err)
+            self._again = time.monotonic() + 5.0
             return False
         httpd.daemon_threads = True
         self.hub, self.httpd, self.port, self.error = hub, httpd, port, None
@@ -250,11 +239,15 @@ class ObsIndicator:
         with hub.cond:
             hub.closed = True
             hub.cond.notify_all()
-        try:
-            httpd.shutdown()
-            httpd.server_close()
-        except Exception:
-            pass
+
+        def end():                                # 멈추는 데 0.2초까지 걸려 따로 (창이 멈추지 않게)
+            try:
+                httpd.shutdown()
+                httpd.server_close()
+            except Exception:
+                pass
+        self._ending = threading.Thread(target=end, daemon=True)
+        self._ending.start()
 
     # ------------------------------------------------------------ 그리기
     def update(self, force=False):

@@ -1,6 +1,7 @@
 """곡 맞추기: 결과 화면에서 읽은(OCR) 제목·작곡가를 수록곡 DB와 비교해 가장 비슷한 곡을 고른다.
 
 - DB: songdb.json — V-ARCHIVE OPEN API의 곡 목록(/db/v2/songs.json)을 받아 둔 사본.
+  [곡 목록 갱신]으로 받은 것(songdb_user.json, 설정 파일 옆)이 있으면 둘 중 새로운 쪽을 쓴다.
   곡마다 제목·작곡가·DLC·패턴(버튼 → 난이도 → [레벨, 층, 태그])만 있고 채보 데이터는 없다.
   (V-ARCHIVE: "누구나 OPEN API로 서비스·도구를 자유롭게 만들어 쓸 수 있음", 데이터 정확성·유지는 보장 안 됨)
 - OCR은 몇 글자 틀리거나 빠뜨리기 쉬우므로, 대소문자·띄어쓰기·기호를 지운 뒤 글자 순서 유사도로 비교한다.
@@ -32,10 +33,56 @@ def norm(s):
 
 def _cut_feat(s):
     """OCR 글자용: 배경 빛줄기가 겹치면 '(feat. 이름)'이 '(feaL이름)'·'eat. 이름)'처럼 읽혀 norm이 못 떼고 곡을 못 찾았다.
-    제목 끝의 그런 꼬리를 뗀다. 뗄 것이 없으면 None"""
+    제목 끝의 그런 꼬리를 뗀다. 뗄 것이 없으면 None (PR #2에서 가져옴)"""
     t = unicodedata.normalize("NFKC", s or "")
     c = re.sub(r"(?i)[^\w\s]*\s*(?:fea|\beat\.)[^()]*\)\s*$", "", t)
     return c if c != t and len(norm(c)) >= 4 else None
+
+
+def names():
+    """받아 둔 외국어 곡 이름 {우리 이름: [영어, 일본어]}. 안 받았으면 {} ([설정]의 Language에서 받음)"""
+    from . import similar
+    try:
+        with open(similar.path(), encoding="utf-8") as f:
+            return {str(k): [str(v[0]), str(v[1])] for k, v in (json.load(f).get("names") or {}).items()}
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return {}
+
+
+_FILE = None      # (_DB, {우리 이름: (영어, 일본어)}, {외국어 이름: 우리 이름}) 모두 파일 이름에 쓰는 꼴
+
+
+def _files():
+    """파일 이름에 쓸 외국어 이름. 다른 곡과 겹치는 이름은 뺌: 파일 이름만 보고 어느 곡인지 되찾을 수 있어야 함"""
+    global _FILE
+    db = load()
+    if _FILE is None or _FILE[0] is not db:
+        f = lambda x: safe_filename(x)[:60].rstrip()
+        al = {_full(k): v for k, v in names().items()}
+        own, who = {f(s["name"]).casefold() for s in db}, {}
+        for s in db:
+            for x in al.get(_full(s["name"]), ()):
+                who.setdefault(f(x).casefold(), set()).add(f(s["name"]))
+        back = {k: min(v) for k, v in who.items() if len(v) == 1 and k and k not in own}
+        out = {}
+        for s in db:
+            v = al.get(_full(s["name"]))
+            if v:
+                out[f(s["name"])] = tuple(f(x) if f(x).casefold() in back else f(s["name"]) for x in v)
+        _FILE = db, out, back
+    return _FILE
+
+
+def file_name(name, lang):
+    """곡 이름 → 기록 파일에 쓸 이름 (고른 언어로, 이름을 받아 두었을 때만)"""
+    n = safe_filename(name)[:60].rstrip()
+    v = _files()[1].get(n) if lang != "ko" else None
+    return v[lang == "ja"] if v else n
+
+
+def home(name):
+    """기록 파일에 적힌 곡 이름 → 우리 이름 (외국어로 저장한 것도 같은 곡으로)"""
+    return _files()[2].get(name.casefold(), name)
 
 
 def load():
@@ -43,17 +90,81 @@ def load():
     global _DB
     if _DB is not None:
         return _DB
+    # 받은 날짜가 새로운 것부터. 읽을 수 없으면 다음 것. 둘 다 없으면 이름은 '확인필요'로 저장됨
     out = []
-    try:
-        with open(_here("songdb.json"), encoding="utf-8") as f:
-            for s in json.load(f)["songs"]:
-                s = dict(s)
-                s["n"], s["nc"] = norm(s["name"]), norm(s.get("composer", ""))
-                out.append(s)
-    except (OSError, ValueError, KeyError):
-        pass                                      # 곡 목록이 없으면 이름은 '확인필요'로 저장됨
+    for _, i, p in sorted(((_saved(p), i, p) for i, p in enumerate((_here("songdb.json"), _user_file()))), reverse=True):
+        try:
+            with open(p, encoding="utf-8") as f:
+                out = [dict(s, n=norm(s["name"]), nc=norm(s.get("composer", ""))) for s in json.load(f)["songs"]]
+            if out:
+                break
+        except (OSError, ValueError, KeyError, TypeError):
+            out = []
+    al = {_full(k): v for k, v in names().items()}
+    for s in out:                                     # 외국어로 켠 게임에 나오는 이름들 (정규화)
+        s["alt"] = sorted({norm(x) for x in al.get(_full(s["name"]), ())} - {"", s["n"]})
     _DB = out
     return _DB
+
+
+URL = "https://v-archive.net/db/v2/songs.json"
+
+
+def _user_file():
+    from .config import app_dir
+    return os.path.join(app_dir(), "songdb_user.json")
+
+
+def _saved(p):
+    """그 목록을 받은 날짜 ('2026-12-23'), 못 읽으면 빈 글"""
+    try:
+        with open(p, encoding="utf-8") as f:
+            return str(json.load(f)["meta"]["saved"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def convert(raw):
+    """V-ARCHIVE 곡 목록 → songdb.json 모양의 곡들"""
+    out = []
+    for s in raw:
+        p = {b: {d: [int(x["level"]), x.get("floorName"), ["%s:%s" % (t["tagGroup"], t["tagCode"]) for t in x.get("tags") or []]]
+                 for d, x in m.items()} for b, m in s["patterns"].items()}
+        if not s["name"]:
+            raise ValueError("이름 없는 곡")
+        out.append({"id": int(s["title"]), "name": str(s["name"]), "composer": str(s.get("composer") or ""), "dlc": s.get("dlcCode"), "p": p})
+    return out
+
+
+def refresh(get=None):
+    """최신 곡 목록을 받아 저장 (받기만 함). 반환: (새 곡 이름들, 전체 곡 수). 안 되면 예외를 내고 지금 목록은 그대로 둠"""
+    global _DB
+    import time
+    from . import update
+    raw = json.loads((get or (lambda: update._get(URL, 8 * 1024 * 1024)))().decode("utf-8"))
+    new, old = convert(raw), load()
+    if len(new) < max(1, len(old) * 0.9):             # 덜 받았거나 모양이 바뀐 목록으로 덮지 않게
+        raise ValueError("곡이 너무 적어요: %d" % len(new))
+    ids = {s["id"] for s in old}
+    update._save(_user_file(), {"meta": {"source": "V-ARCHIVE OPEN API /db/v2/songs.json", "saved": time.strftime("%Y-%m-%d")}, "songs": new})
+    _DB = None
+    return [s["name"] for s in new if s["id"] not in ids], len(load())
+
+
+def _pats(songs):
+    return {(s["id"], b, d) for s in songs for b, m in s["p"].items() for d in m}
+
+
+def stale(get=None):
+    """서버의 곡 목록에 지금 목록에 없는 곡이나 난이도가 있는지 (받아서 견주기만 함). 안 되면 예외"""
+    def fetch():
+        import gzip
+        import urllib.request
+        with urllib.request.urlopen(urllib.request.Request(URL, headers={"User-Agent": "DmJudge-update", "Accept-Encoding": "gzip"}), timeout=12) as r:
+            b = r.read(8 * 1024 * 1024)
+        return gzip.decompress(b) if b[:2] == b"\x1f\x8b" else b
+    new = convert(json.loads((get or fetch)().decode("utf-8")))
+    return bool(_pats(new) - _pats(load()))
 
 
 def _score(q, n):
@@ -84,9 +195,10 @@ def match(title, composer=None, button=None, diff=None, top=3):
             pb = s["p"].get(button)
             if not pb or (diff and diff not in pb):
                 continue
-        # 꼬리를 떼고 견주는 것은 원래 제목에 feat.이 있는 곡만
-        sc = _score(q, s["n"])
-        res.append((s, max(sc, _score(q2, s["n"])) if q2 and q2 != q and "feat" in s["name"].lower() else sc))
+        sc = max(_score(q, n) for n in [s["n"]] + s["alt"])
+        if q2 and q2 != q and "feat" in s["name"].lower():       # 꼬리를 떼고 견주는 것은 원래 제목에 feat.이 있는 곡만
+            sc = max(sc, _score(q2, s["n"]))
+        res.append((s, sc))
     res.sort(key=lambda x: -x[1])
     # 괄호를 빼면 같은 제목이 둘 이상일 때(Aria / Aria (feat. DIEIN)): 괄호까지 읽었고 그대로 같은 곡이 하나뿐이면 그 곡.
     # 괄호를 안 읽었으면 못 읽은 것일 수 있으므로 정하지 않음
@@ -144,6 +256,21 @@ def pattern_info(song, button, diff):
         return lv, fl, tags
     except (KeyError, TypeError, ValueError):
         return None
+
+
+_LEVELS = [None, {}]
+
+
+def level_of(name, button, diff):
+    """기록 파일에 적힌 곡 이름의 레벨 숫자. 이름이 똑같을 때만 (비슷한 이름으로 짐작하지 않음). 모르거나 같은 이름의 곡끼리 다르면 None"""
+    db = load()
+    if _LEVELS[0] is not db:
+        m = {}
+        for s in db:
+            m.setdefault(safe_filename(s["name"]).casefold(), []).append(s)
+        _LEVELS[:] = [db, m]
+    got = {i[0] for i in (pattern_info(s, button, diff) for s in _LEVELS[1].get(str(name).casefold(), ())) if i and i[0]}
+    return int(got.pop()) if len(got) == 1 else None
 
 
 def safe_filename(title):

@@ -22,6 +22,7 @@ _TMP = np.frombuffer(_raw[_N:], np.uint8).reshape(_N, 18, 12).astype(np.float32)
 # 1080p 기준 숫자 칸 (x 300~432, 줄 시작 y = 286 + 30*i, 글자 높이 약 19)
 X0, X1, Y0, Y1 = 300, 432, 275, 645
 ROW_Y = [286 + 30 * i for i in range(12)]
+SURE = 12.0          # 색에 기준을 맞춰 읽을 때 2등 숫자와의 여유 (사진 210장 x 색 9가지: 잘못 읽은 것은 모두 11.4 아래)
 MAX_DIST = 60.0      # 표본과의 차이(픽셀 합, 216칸 중) — 이보다 크면 숫자가 아님
 
 
@@ -40,14 +41,35 @@ def to_1080(frame):
     return g
 
 
-def _mask(im):
-    hsv = cv2.cvtColor(im[Y0:Y1, X0:X1], cv2.COLOR_BGR2HSV)
-    return ((hsv[..., 2] > 150) & (hsv[..., 1] > 110)).astype(np.uint8)
+V_MIN, S_MIN = 150, 110
+# 게임이 숫자마다 정해 둔 색 (색조, 진하기, 밝기). 저장된 결과 사진 81장으로 잼
+ROW_INK = [(23, 248, 253), (22, 237, 251), (20, 222, 250), (17, 204, 247), (13, 186, 245), (7, 160, 242),
+           (178, 145, 240), (171, 163, 238), (167, 178, 234), (164, 188, 233), (164, 189, 234), (1, 252, 178)]
+BOX_INK = [(24, 255, 255), (162, 154, 255), (4, 213, 253)]      # MAX 100%, MAX 1~90%, BREAK
 
 
-def _classify(t):
+def _mask(hsv, ink=None):
+    """숫자 글자만 남긴 그림. ink가 있으면 기준을 지금 화면에 나온 그 색에 맞춤: HDR·그래픽카드 색 설정·게임 필터로
+    화면이 어둡거나 옅은 PC (BREAK는 밝기가 178뿐이라 16%만 어두워도 고정 기준으로는 못 읽었음, 2026-12-29). 그 색이 없으면 None"""
+    s, v = hsv[..., 1], hsv[..., 2]
+    if ink is None:
+        return ((v > V_MIN) & (s > S_MIN)).astype(np.uint8)
+    h0, s0, v0 = ink
+    d = np.abs(hsv[..., 0].astype(int) - h0)
+    on = (np.minimum(d, 180 - d) <= 8) & (s >= 45) & (v >= 60)
+    a, b = s[on].astype(int), v[on].astype(int)
+    if len(a) < 40:
+        return None
+    k = np.argsort(a * b)[-40:]                    # 글자 속 (가장 진하고 밝은 40칸)
+    return ((v > np.median(b[k]) * V_MIN / v0) & (s > np.median(a[k]) * S_MIN / s0)).astype(np.uint8)
+
+
+def _classify(t, sure=False):
+    """(숫자, 표본과의 차이). sure: 다른 숫자와도 비슷하면 차이를 크게 돌려줘서 안 읽게 함"""
     d = np.abs(_TMP - t).sum(axis=(1, 2))
     i = int(np.argmin(d))
+    if sure and d[_DIG != _DIG[i]].min() - d[i] < SURE:
+        return int(_DIG[i]), 1e9
     return int(_DIG[i]), float(d[i])
 
 
@@ -77,12 +99,17 @@ def _split_wide(r, gs):
 def read(frame, need_1080=True):
     """결과 화면이면 12개 숫자 리스트, 아니면 None"""
     im = to_1080(frame) if need_1080 else frame
-    m = _mask(im)
+    hsv = cv2.cvtColor(im[Y0:Y1, X0:X1], cv2.COLOR_BGR2HSV)
+    v = _read_rows(hsv, [None] * 12)
+    return v if v is not None else _read_rows(hsv, ROW_INK)
+
+
+def _read_rows(hsv, inks):
     out, rights = [], []
-    for y in ROW_Y:
+    for y, ink in zip(ROW_Y, inks):
         a, b = y - Y0 - 3, y - Y0 + 22
-        r = m[a:b]
-        if r.sum() < 20:
+        r = _mask(hsv[a:b], ink)
+        if r is None or r.sum() < 20:
             return None
         n, lab, st, _ = cv2.connectedComponentsWithStats(r, 8)
         gs = sorted((st[i, 0], st[i, 1], st[i, 2], st[i, 3]) for i in range(1, n) if st[i, 4] >= 6)
@@ -94,7 +121,7 @@ def read(frame, need_1080=True):
             if not (14 <= h <= 22) or w > 16:
                 return None
             t = cv2.resize(r[yy:yy + h, x:x + w] * 255, (12, 18), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-            dgt, dist = _classify(t)
+            dgt, dist = _classify(t, ink is not None)
             if dist > MAX_DIST:
                 return None
             val = val * 10 + dgt
@@ -115,32 +142,67 @@ MISSION_BOX = [(1060, 480, 1215, 522, -1111),    # MAX 100%  (노란 글자, 왼
                (1560, 300, 1675, 340, 1662)]     # BREAK     (빨간 글자)
 
 
-def _read_box(im, box, strict=False):
+STAR_GAP = 24      # 숫자 한 칸이 19쯤 (1080p)
+
+
+def _split_glued(m, gs):
+    """붙어 버린 숫자를 나눔: 오픈매치 글꼴은 4가 잇달아 나오면 가로줄이 맞닿아 한 글자로 보임 (1446의 446. 2026-12-30)"""
+    out = []
+    for x, y, w, h in gs:
+        k = int(round(w / (0.76 * h)))                  # 숫자 한 칸의 폭 = 높이의 0.76배
+        if w <= 22 or k < 2:
+            out.append((x, y, w, h))
+            continue
+        cols = m[y:y + h, x:x + w].sum(0).astype(float)
+        cuts = []
+        for j in range(1, k):
+            c = int(round(w * j / k))
+            lo, hi = max(1, c - 3), min(w - 1, c + 4)
+            near = np.abs(np.arange(lo, hi) - c) * 0.01     # 똑같이 얇으면 가운데 쪽
+            cuts.append(lo + int(np.argmin(cols[lo:hi] + near)))
+        for a, b in zip([0] + cuts, cuts + [w]):
+            ys = np.where(m[y:y + h, x + a:x + b].any(1))[0]
+            xs = np.where(m[y:y + h, x + a:x + b].any(0))[0]
+            if len(ys):
+                out.append((x + a + int(xs[0]), y + int(ys[0]), int(xs[-1] - xs[0] + 1), int(ys[-1] - ys[0] + 1)))
+    return out
+
+
+def _read_box(im, box, strict=False, ink=None, tall=(20, 28)):
     """strict: 숫자 줄에 숫자가 아닌 진한 색(반짝이 효과)이 걸려 있으면 안 읽음 (안 하면 903이 90으로 읽힘)"""
     x0, y0, x1, y1, right = box
     hsv = cv2.cvtColor(im[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
-    m = ((hsv[..., 2] > 150) & (hsv[..., 1] > 110)).astype(np.uint8)
+    m = _mask(hsv, ink)
+    if m is None:
+        return None
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     gs = sorted((st[i, 0], st[i, 1], st[i, 2], st[i, 3]) for i in range(1, n)
-                if st[i, 4] >= 20 and 20 <= st[i, 3] <= 28)          # 글자 높이 23~24 (밑줄·띠는 뺌)
+                if st[i, 4] >= 20 and tall[0] <= st[i, 3] <= tall[1])          # 글자 높이 23~24 (밑줄·띠는 뺌)
     if not gs or len(gs) > 5:
         return None
     if strict:
         a, b = min(g[1] for g in gs), max(g[1] + g[3] for g in gs)
-        if sum(int(st[i, 4]) for i in range(1, n) if st[i, 1] < b and st[i, 1] + st[i, 3] > a) > sum(
-                int(st[i, 4]) for i in range(1, n) if st[i, 4] >= 20 and 20 <= st[i, 3] <= 28) + 20:
+        # 숫자에서 한 글자 넘게(STAR_GAP) 떨어진 것은 숫자를 가린 것이 아님: 풀콤보 때 도는 별이 BREAK 0의 두 칸 왼쪽에 걸려 판이 통째로 빠졌음 (2026-12-30)
+        l, r = gs[0][0] - STAR_GAP, gs[-1][0] + gs[-1][2] + STAR_GAP
+        if sum(int(st[i, 4]) for i in range(1, n) if st[i, 1] < b and st[i, 1] + st[i, 3] > a and st[i, 0] < r and st[i, 0] + st[i, 2] > l) > sum(
+                int(st[i, 4]) for i in range(1, n) if st[i, 4] >= 20 and tall[0] <= st[i, 3] <= tall[1]) + 20:
             return None
     if right >= 0:
         if abs(x0 + gs[-1][0] + gs[-1][2] - right) > 6:            # 오른쪽 끝이 제자리여야 결과 화면
             return None
     elif abs(x0 + gs[0][0] + right) > 6:                          # 왼쪽 끝이 제자리여야 결과 화면
         return None
+    glued = len(gs)
+    gs = _split_glued(m, gs)
+    glued = len(gs) != glued
+    if len(gs) > 5:
+        return None
     val = 0
     for x, y, w, h in gs:
-        if w > 22:
+        if w > 22 or not tall[0] - 1 <= h <= tall[1]:
             return None
         t = cv2.resize(m[y:y + h, x:x + w] * 255, (12, 18), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-        dgt, dist = _classify(t)
+        dgt, dist = _classify(t, ink is not None or glued)      # 나눈 글자는 다른 숫자와 헷갈리면 안 읽음
         if dist > 40.0:
             return None
         val = val * 10 + dgt
@@ -151,6 +213,9 @@ def _read_box(im, box, strict=False):
 OPEN_BOX = [(5, 432, 124, 469, -21),              # MAX 100%  (왼쪽 맞춤)
             (609, 432, 734, 469, 718),            # MAX 1~90% (오른쪽 맞춤)
             (469, 250, 584, 287, 572)]            # BREAK
+# 둘이 친 방: 왼쪽이 나, 오른쪽이 상대. 한 명일 때 자리에서 100픽셀 오른쪽 (2026-12-30 실제 화면).
+# 숫자가 올라가는 동안은 글자가 작으므로(높이 18~20) 다 올라간 크기(24~25)만 읽음
+OPEN2_BOX = [(105, 432, 224, 469, -121), (709, 432, 834, 469, 818), (569, 250, 684, 287, 672)]
 
 
 # 일반 결과 화면 가운데 원 둘레의 세 숫자: 왼쪽 표(JUDGEMENT DETAILS)보다 1초 넘게 먼저 나옴.
@@ -160,20 +225,24 @@ FREE_BOX = [(590, 352, 715, 389, -612),           # MAX 100%  (왼쪽 맞춤)
             (1060, 170, 1175, 207, 1162)]         # BREAK
 
 
-def _read_boxes(frame, boxes, need_1080, strict=False):
+def _read_boxes(frame, boxes, need_1080, strict=False, tall=(20, 28)):
     im = to_1080(frame) if need_1080 else frame
-    out = []
-    for box in boxes:
-        v = _read_box(im, box, strict)
-        if v is None:
-            return None
-        out.append(v)
-    return out if out[0] else None
+    for inks in ((None,) * 3, BOX_INK):
+        out = []
+        for box, ink in zip(boxes, inks):
+            v = _read_box(im, box, strict, ink, tall)
+            if v is None:
+                break
+            out.append(v)
+        if len(out) == 3 and out[0]:
+            return out
+    return None
 
 
 def read_open(frame, need_1080=True):
     """오픈매치 결과 화면이면 [MAX 100%, MAX 1~90%, BREAK] 3개 숫자, 아니면 None"""
-    return _read_boxes(frame, OPEN_BOX, need_1080)
+    im = to_1080(frame) if need_1080 else frame
+    return _read_boxes(im, OPEN_BOX, False, strict=True) or _read_boxes(im, OPEN2_BOX, False, strict=True, tall=(22, 28))
 
 
 def read_center(frame, need_1080=True):
@@ -184,7 +253,30 @@ def read_center(frame, need_1080=True):
 def read_mission(frame, need_1080=True):
     """미션 모드 결과 화면이면 [MAX 100%, MAX 1~90%, BREAK] 3개 숫자, 아니면 None
     (90%·80% … 단계별 개수는 화면에 없음 — 영점 보정에는 'MAX 100% 아닌 개수'만 있으면 됨)"""
-    return _read_boxes(frame, MISSION_BOX, need_1080)
+    return _read_boxes(frame, MISSION_BOX, need_1080, strict=True)
+
+
+# ------------------------------------------------------------ 게임이 직접 써 준 버튼
+# 일반 결과 화면 왼쪽 위 'N BUTTON TUNES'의 큰 숫자. 노트·키로 짐작한 버튼이 맞는지 확인하는 정답으로 씀.
+# 저장된 결과 사진 330장: 맞는 숫자 1.0, 다른 숫자 0.67 아래 (720p·900p·1440p로 줄이고 늘려도 같음)
+_BBLOB = "eNqtlUGu3CAQRLFYsOQIXCE34FrZ4dzMOUnIDcjOkSw6XVUzY4/+JD/S/16gecY01V0NE8L7T9sxZlt9XIxQCFHQCFlghEKIgkZIAiMUQrQfgPobkKwA7CegTMBi3wF1ByT7BmgDkOfisFgH1AMQbQW0AcgWHHweUA9AtA3gyTj4vIPPA4ph8WJ4esE4nyAI8hUSxgMJV6a9MLlQPhU++EghZG8voRCQ6i5YCYMwHyrqCPQy/A2muqRjTM+Azdx/+WsmUftVxxQMAp2jttobPvgSjAGTMWCdqk5XDyrLoe58D7TmKYDDV/RFyD20w1+zyetEX0ej3kZtWULbtWCZr0JlIoEZ3E/HZ3jHQNUuyasShdvFV/OH0t1OIU/z7XhzjDUfX82Ps8RRzjUak96axcPS2UGmug2PvPm1EG1gJ7fNZSVX5nv4AUwAnsvGc5ksEIaHIpQrPD6LWlMZALb5a+eMszug2G+lZtLWKfS4exbPJlcPdqa1M+F5luIDT7ydjJ3lY0krGz9Tx6JNKxUkyZE2Lw0+sD2yiGhLXlwdv3hRbWjlcvwLuCZoDfraBvvaC8IaVF6Q9xpM1WB71KARNHPTZvyg2C9DaI82YCOvyg3d6XHdw6QblZ4KTk/vBt/cvlu/JjnXkJx3SGeH2FqRjxXaSCFScLOxPq6nTomH/kTk3H9cln8ATqqM7w=="
+BTN_AT = (78, 28, 52, 68)                         # 숫자 칸 (1080p 기준 x, y, 폭, 높이)
+_BTN = None
+
+
+def read_button(frame, need_1080=True):
+    """일반 결과 화면에 적힌 버튼 '4B' / '5B' / '6B' / '8B'. 글자가 없거나 가렸거나 확실하지 않으면 None"""
+    global _BTN
+    x, y, w, h = BTN_AT
+    if _BTN is None:
+        t = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(_BBLOB)), np.uint8))[:4 * w * h].reshape(4, h, w)
+        k3, k7 = np.ones((3, 3), np.uint8), np.ones((7, 7), np.uint8)
+        _BTN = [(b, cv2.erode(q, k3) > 0, cv2.dilate(q, k7) > cv2.dilate(q, k3)) for b, q in zip(("4B", "5B", "6B", "8B"), t)]
+    a = (to_1080(frame) if need_1080 else frame)[y:y + h, x:x + w].min(axis=2)
+    top = float(np.percentile(a, 95))                    # 글자의 흰색: 어둡게 나오는 화면이면 기준도 같은 만큼 낮춤
+    a = a >= (170 if top >= 200 or top < 90 else top * 0.67)
+    s = sorted((float(a[on].mean()) * float((~a[off]).mean()), b) for b, on, off in _BTN)      # 글자 자리는 희고 바로 둘레는 안 흼
+    return s[-1][1] if s[-1][0] >= 0.9 and s[-2][0] <= 0.8 else None
 
 
 # ------------------------------------------------------------ 래더 결과 (라운드 점수만 나옴)

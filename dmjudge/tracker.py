@@ -79,9 +79,6 @@ class Note:
         self.anchor = anchor    # 롱노트 윗면(스크롤 기준점 전용, 판정 이벤트 없음)
         self.nid = next(_NID)   # 노트 고유 번호 (예측 ↔ 실제 도달 연결용)
 
-    @property
-    def p_center(self):
-        return self.p_bot - self.h / 2.0
 
 
 class NoteTracker:
@@ -119,6 +116,8 @@ class NoteTracker:
         self._full_span = list(self._lane_span.values())
         self._full_n = [b_ - a_ for a_, b_ in self._full_span]
         self._half_span = [span(self.half_of == h) for h in (0, 1)]
+        # 반쪽 안의 레인 경계마다 그 둘레 샘플 여섯 개 (시작, 끝)
+        self._half_gap = [[(p_ - 3, p_ + 3) for p_ in range(c0 + 3, c1 - 2) if self.lane_of[p_] != self.lane_of[p_ - 1]] for c0, c1 in self._half_span]
         # 반쪽 샘플 수 n 가운데 비율이 0.55 / wide_frac 이상이 되는 가장 작은 개수
         self._half_need = [[next((k for k in range(n + 1) if k / n >= f), n + 1) for f in (0.55, self.c["wide_frac"])]
                            for n in (b_ - a_ for a_, b_ in self._half_span)]
@@ -178,6 +177,7 @@ class NoteTracker:
         self._sb = []          # 직전 프레임 덩어리 [(ch, top, bot, 제자리 연속 횟수)]
         self.n_static = 0      # 이번 프레임에서 '화면 고정 그림'으로 뺀 덩어리 수
         self.static_on = True
+        self._sb_t = -1e9      # _sb를 적은 시각
         self._zones = {}       # 채널 → [[top, bot, 마지막 확인 t]] 고정 그림이 있는 줄(가림 구역)
         self._zclip = set()    # 이번 프레임에서 가림 구역에 걸려 잘린 덩어리 (새 노트로 등록 안 함)
         self._vref = None      # 변속 감지: 지금 기준 속도 (px/ms)
@@ -287,18 +287,38 @@ class NoteTracker:
                 if not cnt.any():
                     continue
                 n55, nw = self._half_need[h]
-                ok = (cnt >= n55) | ((cnt >= nw) & ((lc3 > 0).sum(0) >= 2))
                 hl = self._half_lanes[h]
-                if hl and c.get(("trig" if k_ == "t" else "side") + "_sv") and ok.any():
+                two = (lc3 > 0).sum(0) >= 2
+                if not hl:
+                    # 4B·5B: 큰 노트(하트 스킨)는 옆 레인으로 한 샘플 넘어가기도 함 → 두 샘플부터 걸친 것으로 봄.
+                    # 레인 하나가 끝까지 그 색이면 반폭 노트 (일반 노트는 레인보다 좁음): 옆 레인은 겹친 노트가 덮은 것
+                    two &= ((lc3 > 1).sum(0) >= 2) | (lc3.max(0) >= self._full_n[1] - 1)
+                ok = (cnt >= n55) | ((cnt >= nw) & two)
+                # 반폭 노트는 반쪽을 통째로 덮으므로, 트리거 몸통이 일부만 덮고 그 사이로 사이드가 보일 수는 없음 → 덮은 노트로 안 침
+                other = bright[c0:c1] & ~sub
+                if k_ == "s" and ("t", h) in wide_ok:
+                    other &= ~(trig[c0:c1] & wide_ok["t", h])
+                if hl and ok.any():
                     # 바꾼 색이 일반 노트와 비슷할 때: 떨어진 일반 노트 두 개(L1+L3)는 반폭 노트가 아님.
                     # 반폭 노트라면 모든 레인에 그 색이 보이거나 다른 노트가 덮고 있어야 함
                     # 이어진 줄의 절반 넘게 그럴 때만 뺌: 긴 몸통 위에 글자가 겹친 몇 줄 때문에 몸통이 둘로 잘리지 않게
                     whole = np.ones(rows, bool)
-                    for lc_, f_, nd, bs in zip(lc3, hl["full"], hl["need"], self._count(bright[c0:c1] & ~sub, hl["ispan"])):
+                    for lc_, f_, nd, bs in zip(lc3, hl["full"], hl["need"], self._count(other, hl["ispan"])):
                         whole &= (lc_ >= 0.3 * f_) | (bs >= nd)
                     for a_, b_ in zip(*_edges(ok)):
                         if 2 * np.count_nonzero(whole[a_:b_]) < b_ - a_:
                             ok[a_:b_] &= whole[a_:b_]
+                if self._half_gap[h] and np.count_nonzero(ok) >= 5:
+                    # 반폭 노트는 레인 사이 틈에도 이어져 있음. 틈이 모두 까만 줄은 나란한 일반 노트들
+                    # (노트 색이 트리거·사이드와 비슷한 스킨: 뮤즈대시·하트의 분홍 노트 L1+L3을 트리거로, 4B 뮤즈대시의
+                    # 하늘색 테두리 + 옆 레인의 파란 노트를 사이드로 읽던 것. 2026-12-31)
+                    # 나란한 두 샘플이 어두워야 틈으로 봄: 한 샘플은 레인 선이나 겹친 노트의 그림자일 수 있음
+                    gap = ok
+                    for a_, b_ in self._half_gap[h]:
+                        near = bright[a_:b_] | mask[a_:b_]          # 게임에서 고른 어두운 색도 노트
+                        gap = gap & ~(near[1:5].all(0) if hl else (near[:-1] | near[1:]).all(0))
+                    if np.count_nonzero(gap) >= 5:          # 몇 줄뿐이면 노트 테두리 색 (어차피 노트로 안 잡힘)
+                        ok &= ~gap
                 hz = None
                 if hl:
                     # 반폭 노트 위에 일반 노트가 겹친 줄: 반폭 노트 색이 레인 하나를 가장자리까지 꽉 채우고
@@ -329,7 +349,7 @@ class NoteTracker:
                         # 반쪽의 모든 레인이 '반폭 노트 조각' 또는 '그 색이 아닌 노트'로 덮였는지
                         if not cov_box:
                             cov = np.ones(rows, bool)
-                            for f_, nd, bs in zip(full, hl["need"], self._count(bright[c0:c1] & ~sub, hl["ispan"])):
+                            for f_, nd, bs in zip(full, hl["need"], self._count(other, hl["ispan"])):
                                 cov &= bs >= nd if f_ is None else (bs >= nd) | f_
                             cov_box.append(cov)
                         return cov_box[0]
@@ -370,6 +390,8 @@ class NoteTracker:
                                     z_ = get_cov()[p_:q_]
                                     if 2 * np.count_nonzero(z_) > q_ - p_ and all(y_ - x_ <= dark for x_, y_ in zip(*_edges(~z_))):
                                         ok[p_:q_] = True
+                if hl and k_ == "s" and ok.any():
+                    self._drop_corners(ok, h, lc3, other, bright, mask, hl)
                 if ok.any():
                     wide_ok[k_, h] = ok
                     out += self._runs(ok.copy(), name, rows, top)
@@ -402,6 +424,32 @@ class NoteTracker:
             a_, b_ = self._lane_span[l]
             out += self._runs(on, LANES[l], rows, top, ring, [w for (_, h), w in wide_ok.items() if c.get("precise") and h in (self.half_of[a_], self.half_of[b_ - 1])])
         return out
+
+    def _drop_corners(self, ok, h, lc, other, bright, mask, hl):
+        """나란히 붙은 둥근 일반 노트 셋(예: 청록·초록·청록)을 초록 노트가 겹친 사이드로 읽지 않음 (ok에서 그 줄을 뺌).
+        진짜 반폭 노트는 다른 노트가 덮지 않은 레인을 옆 레인과의 경계까지 채움. 일반 노트는 끝이 둥글어, 맨 위·아래 줄에서
+        경계 쪽 모서리가 까맣게 파임 (2026-12-31 Frontline: L4~L6 여섯 레인 동시치기를 SR로 읽고 L4·L6을 놓침)"""
+        cov = None
+        for a, b in zip(*_edges(ok)):
+            if not 5 <= b - a <= 0.6 * self.lw:
+                continue
+            seen = lc[:, a:b] >= 0.3 * np.array(hl["full"])[:, None]                  # 그 색이 보이는 레인
+            own = 2 * seen.sum(1) >= b - a
+            if own.all():
+                continue
+            if cov is None:
+                cov = self._count(other, hl["ispan"])
+            hid = ~own & (2 * (cov[:, a:b] >= np.array(hl["need"])[:, None]).sum(1) >= b - a)       # 다른 노트가 덮은 레인
+            a_, b_ = max(0, a - 3), min(len(ok), b + 3)
+            cuts = []
+            for j, (p, q) in enumerate(self._half_gap[h]):                            # 레인 j와 j+1 사이
+                if own[j] and hid[j + 1] or hid[j] and own[j + 1]:
+                    k, o = (j, j + 1) if own[j] else (j + 1, j)
+                    dark = ~(bright[p:q, a_:b_] | mask[p:q, a_:b_])
+                    cuts.append(np.count_nonzero((lc[k, a_:b_] >= 0.3 * hl["full"][k]) & (cov[o, a_:b_] >= hl["need"][o])
+                                                 & (dark[:-1] & dark[1:]).any(0)))
+            if cuts and min(cuts) >= 2:
+                ok[a:b] = False
 
     @staticmethod
     def _own_color(m, V):
@@ -476,21 +524,36 @@ class NoteTracker:
             if not edge:
                 edge.append([(a, b) for w in wide for a, b in zip(*_edges(w))])
             return any(abs(st[i] - a) <= 1 and abs(en[i + 1] - b) <= 1 for a, b in edge[0])
-        fill(lambda i, w: w <= g2 and en[i] - st[i] <= thin and en[i + 1] - st[i + 1] <= thin and not (len(wide) and wide_edge(i)))
+        #    얇은 노트 스킨이면 온전한 노트 두께인 두 조각은 테두리가 아니라 노트 둘 (느린 배속의 4B 같은 레인 연타가 하나로 합쳐졌음, 2026-12-29)
+        low_h = max(3, int(self.hu * 0.18))
+        one = low_h if self._thin else rows + 1
+        fill(lambda i, w: w <= g2 and not (en[i] - st[i] >= one and en[i + 1] - st[i + 1] >= one) and en[i] - st[i] <= thin and en[i + 1] - st[i + 1] <= thin and not (len(wide) and wide_edge(i)))
         # 3) 고리 모양 동그란 노트: 위 테두리 / (가운데 무늬) / 아래 테두리 조각 사이가 전부 '고리 옆면' 줄이고,
         #    합친 높이가 레인 폭 정도(동그라미 지름, 0.7~1.35배)이면 한 노트로 합친다
         if ring is not None:
+            # 롱노트의 머리나 꼬리가 화면(가림 구간) 밖: 옆면이 끝까지 이어져 있으면 거기까지 한 노트
+            for a, b in ((0, len(mask)),) if bd is None else ((0, bd[0]), (bd[1], len(mask))):
+                q = np.flatnonzero(mask[a:b])
+                if len(q):
+                    if q[0] and ring[a:a + q[0]].mean() >= 0.95:
+                        mask[a:a + q[0]] = True
+                    if a + q[-1] + 1 < b and ring[a + q[-1] + 1:b].mean() >= 0.95:
+                        mask[a + q[-1] + 1:b] = True
+            st, en = _edges(mask)
             i = 0
             while i < len(st) - 1:
-                j = i
+                j, long_ = i, en[i] - st[i] > 1.35 * self.lw
                 while j + 1 < len(st):
                     a, b = en[j], st[j + 1]
-                    if b - a > 1.0 * self.lw or en[j + 1] - st[i] > 1.35 * self.lw:
+                    # 원 하나의 속은 레인 폭보다 길 수 없음: 옆면만 그보다 길게 이어지면 롱노트 몸통 (머리와 꼬리를 노트 둘로 보지 않게)
+                    body = b - a > 1.0 * self.lw and ring[a:b].mean() >= 0.95
+                    if not body and (b - a > 1.0 * self.lw or (en[j + 1] - st[i] > 1.35 * self.lw and not long_ and en[j + 1] - st[j + 1] <= 1.35 * self.lw)):
                         break
                     if bd is not None and a <= bd[0] < b + 1 and bd[1] > a:
                         break
                     if ring[a:b].mean() < 0.8:
                         break
+                    long_ |= body or en[j + 1] - st[j + 1] > 1.35 * self.lw
                     j += 1
                 n_ = len(mask)
                 top0 = 0 if bd is None or st[i] < bd[1] else bd[1]
@@ -505,7 +568,7 @@ class NoteTracker:
             st, en = _edges(mask)
         min_h = max(3, int(self.lw * 0.18))   # 노트 두께의 절반 정도 미만은 잡음
         # 얇은 노트 스킨(4B·5B): 화면 위쪽에서 내려오는 노트가 얇은 것이 더 많을 때만 더 얇은 것도 노트로 봄 (_learn_thin)
-        low_h, half = max(3, int(self.hu * 0.18)), rows // 2
+        half = rows // 2
         for s, e in zip(st, en):
             e -= 1
             ct = s == 0 or (bd is not None and s == bd[1])        # 위쪽이 가려짐
@@ -534,6 +597,14 @@ class NoteTracker:
             self._thin_seen = [n // 2, t // 2]
 
     # ------------------------------------------------------------ 갱신
+    # 고양이 스킨: 게임의 기준 자리는 그림 한가운데(아랫면에서 35.5px)가 아니라 아랫면에서 17.5px 위 (1080p, 노트 너비 단위 83.4px).
+    # 같은 영상에서 같이 내려오는 트리거의 한가운데와 견줘 잰 값, 짧은 노트와 롱노트가 같음 (2026-12-28 Rush 8B)
+    CAT_LIFT = 0.21
+
+    def lift(self, n):
+        """노트 아랫면에서 게임의 기준 자리까지의 높이(px). 보통은 두께의 절반"""
+        return self.CAT_LIFT * self.hu if self.c.get("cat") and n.ch[0] == "L" else n.h / 2.0
+
     def update(self, frame, t):
         """한 프레임 처리. 반환: 판정선 도달 이벤트 [(ch, t_arrival, conf, is_long)]"""
         self.last_ids = []
@@ -670,7 +741,7 @@ class NoteTracker:
         for key, y, bi in new_tops:
             self.notes.append(Note(key, y - self.S, 0, t, True, anchor=True))
 
-        # 도달 판정: S가 (judge_y - p_center)를 지나갔는가
+        # 도달 판정: S가 (judge_y - 노트의 기준 자리)를 지나갔는가
         ev = []
         J = self.g["judge_y"]
         # 관측이 끊긴 구간(추정 스크롤)에서 계산된 도달은 보류했다가, 다음 관측으로 검증
@@ -691,7 +762,7 @@ class NoteTracker:
         for nt in self.notes:
             if nt.done or nt.anchor:
                 continue
-            target = J - nt.p_center
+            target = J - (nt.p_bot - self.lift(nt))
             if S_prev < target <= S_now:
                 frac = (target - S_prev) / (S_now - S_prev)
                 t_arr = self.prev_t + frac * dt
@@ -783,48 +854,51 @@ class NoteTracker:
         if not self.static_on:
             self.n_static = 0
             return blobs
-        prev = self._sb
         H = self.g["occl_y"] - self.g["top"]
-        cur, moving = [], 0
-        for b in blobs:
-            ch, tp, bt, ct, cb = b
-            k, mv = 0, False
-            if not (ct and cb):
-                for pch, ptp, pbt, pct, pcb, pk in prev:
-                    if pch != ch or pcb != cb or pct != ct:
-                        continue
-                    if cb:
-                        same = abs(tp - ptp) <= 1.5
-                    else:
-                        same = abs(bt - pbt) <= 1.5 and (ct or abs(tp - ptp) <= 6)
-                    if same:
-                        k = max(k, pk + 1)
-                    elif not cb and 2.0 < bt - pbt < 0.25 * H:
-                        mv = True
-            if mv and k == 0:
-                moving += 1
-            cur.append((ch, tp, bt, ct, cb, k))
-        self._sb = cur
         zs = self._zones
-        # 디맥엔 정지가 없다(일시정지는 창이 노트를 가림). 스크롤이 움직이는 중(최근 속도가 있음)이거나
-        # 다른 덩어리가 내려오고 있으면, 3프레임 연속 제자리인 것은 화면 고정 그림이다.
-        # (노트가 하나뿐일 때 SIDE TRACK 알람이 스크롤을 붙잡던 문제)
-        scrolling = self.v is not None and self.v > 0.3 * (self._vref or self.v) and self.v > 0.05
-        if moving >= 1 or scrolling:
-            zmax = 0.3 * H
-            for ch, tp, bt, ct, cb, k in cur:
-                # 구역은 위아래가 다 보이는 짧은 덩어리로만 만든다 (위가 잘린 롱노트가 고정 그림과 붙은 덩어리 등으로
-                # 레인 전체가 구역이 되지 않게)
-                if k < 2 or ct or cb or bt - tp > zmax:
-                    continue
-                for z in zs.setdefault(ch, []):
-                    if tp <= z[1] + 2 and bt >= z[0] - 2:
-                        if max(z[1], bt) - min(z[0], tp) <= zmax:
-                            z[0], z[1] = min(z[0], tp), max(z[1], bt)
-                        z[2] = t
-                        break
-                else:
-                    zs[ch].append([tp, bt, t])
+        # 주사율이 높으면 느린 노트도 한 장에 1px 남짓이라 '제자리'로 보여 모두 지웠음 (240Hz 배속 1.0, 360Hz 배속 1.5까지, 2026-12-29)
+        # → 60Hz 한 장(16.7ms)과 비슷한 간격으로만 견줌. 60Hz에서는 화면마다
+        if not 0.0 <= t - self._sb_t < 12.0:
+            prev, self._sb_t = self._sb, t
+            cur, moving = [], 0
+            for b in blobs:
+                ch, tp, bt, ct, cb = b
+                k, mv = 0, False
+                if not (ct and cb):
+                    for pch, ptp, pbt, pct, pcb, pk in prev:
+                        if pch != ch or pcb != cb or pct != ct:
+                            continue
+                        if cb:
+                            same = abs(tp - ptp) <= 1.5
+                        else:
+                            same = abs(bt - pbt) <= 1.5 and (ct or abs(tp - ptp) <= 6)
+                        if same:
+                            k = max(k, pk + 1)
+                        elif not cb and 2.0 < bt - pbt < 0.25 * H:
+                            mv = True
+                if mv and k == 0:
+                    moving += 1
+                cur.append((ch, tp, bt, ct, cb, k))
+            self._sb = cur
+            # 디맥엔 정지가 없다(일시정지는 창이 노트를 가림). 스크롤이 움직이는 중(최근 속도가 있음)이거나
+            # 다른 덩어리가 내려오고 있으면, 3프레임 연속 제자리인 것은 화면 고정 그림이다.
+            # (노트가 하나뿐일 때 SIDE TRACK 알람이 스크롤을 붙잡던 문제)
+            scrolling = self.v is not None and self.v > 0.3 * (self._vref or self.v) and self.v > 0.05
+            if moving >= 1 or scrolling:
+                zmax = 0.3 * H
+                for ch, tp, bt, ct, cb, k in cur:
+                    # 구역은 위아래가 다 보이는 짧은 덩어리로만 만든다 (위가 잘린 롱노트가 고정 그림과 붙은 덩어리 등으로
+                    # 레인 전체가 구역이 되지 않게)
+                    if k < 2 or ct or cb or bt - tp > zmax:
+                        continue
+                    for z in zs.setdefault(ch, []):
+                        if tp <= z[1] + 2 and bt >= z[0] - 2:
+                            if max(z[1], bt) - min(z[0], tp) <= zmax:
+                                z[0], z[1] = min(z[0], tp), max(z[1], bt)
+                            z[2] = t
+                            break
+                    else:
+                        zs[ch].append([tp, bt, t])
         for ch in list(zs):
             zs[ch] = [z for z in zs[ch] if t - z[2] <= 500.0]
             if not zs[ch]:
@@ -907,7 +981,7 @@ class NoteTracker:
         if b is None or not b[3] or b[0] != self.last_obs_t or e[5].n < self.BLIND_MIN_OBS or len(self.hist) < 9:
             return False
         frame = (self.hist[-1][0] - self.hist[-9][0]) / 8.0
-        bottom = self.g["judge_y"] + e[5].h / 2.0 - (e[1] - b[0]) * b[2]       # 끊긴 순간 노트 아랫면
+        bottom = self.g["judge_y"] + self.lift(e[5]) - (e[1] - b[0]) * b[2]       # 끊긴 순간 노트 아랫면
         return bottom >= self.g["occl_y"] - self.head_h - b[2] * frame
 
     def _gap_time(self, e, t):
@@ -929,8 +1003,8 @@ class NoteTracker:
         va = (self.S - b[1]) / (t - b[0])
         if va <= 0.05:
             return None
-        ta = b[0] + (self.g["judge_y"] - e[5].p_center - b[1]) / va
-        bottom = self.g["judge_y"] + e[5].h / 2.0 - (ta - b[0]) * va            # 끊긴 순간 노트 아랫면
+        ta = b[0] + (self.g["judge_y"] - (e[5].p_bot - self.lift(e[5])) - b[1]) / va
+        bottom = self.g["judge_y"] + self.lift(e[5]) - (ta - b[0]) * va            # 끊긴 순간 노트 아랫면
         return ta if ta <= t and bottom >= self.g["occl_y"] - self.head_h - va * frame else None
 
     def blind_fit(self, t, span=350.0, nmax=64):
@@ -1018,7 +1092,7 @@ class NoteTracker:
         for nt in self.notes:
             if nt.done or nt.anchor or nt.n < 3:
                 continue
-            dt = (J - nt.p_center - S) / v
+            dt = (J - (nt.p_bot - self.lift(nt)) - S) / v
             if -30.0 < dt < horizon:
                 out.append((nt.nid, nt.ch, t + dt, nt.long, rel and nt.n >= 5))
         return out
@@ -1208,29 +1282,92 @@ class LaneFinder:
     노트가 화면 위에 나타나자마자 세므로 판정선에 닿기 전에 정해지고, 정한 뒤에도 가끔 봐서 틀렸으면 바로잡는다."""
     NEED = 6                # 내려오는 노트를 이만큼 보면 정함 (한 화면에 노트 여러 개면 그만큼 빨리)
     KEEP = 1500.0           # 최근 이만큼(ms)만 봄
-    INSET = 0.0205          # 레인은 기어 양끝에서 폭의 약 2%씩 안쪽에 있음 (실제 화면에서 잰 값: 500px 기어에 80px x 6레인)
+    LONG = 4000.0           # 기어 자리까지 같이 찾을 때는 이만큼 (여러 레인이 나와야 하므로)
+    INSET = 0.0205          # 튜토리얼이 찾은 영역은 레인보다 양쪽이 폭의 약 2%씩 넓다 (500px 영역에 80px x 6레인)
     AGREE = 0.7             # 움직인 덩어리 중 그 레인 수에 맞는 비율
+    # 영역은 사람이 손으로도 잡는다. 보정 화면은 '1번 레인 왼쪽 끝 ~ 마지막 레인 오른쪽 끝'을 끌라고 하므로 양쪽 2%가 없고, 몇 px씩
+    # 어긋나기도 한다. 영역이 딱 500px이라고 믿으면 그런 영역에서는 노트를 다 버려 앞 버튼(4B·6B)으로 남았다
+    # → 레인 전체 폭(영역 폭에 대한 비율)과 가운데가 어긋난 정도도 노트에서 같이 찾는다
+    SCALES = np.arange(0.90, 1.0501, 0.015)
+    SHIFTS = np.arange(-0.045, 0.0451, 0.0075)
 
     def __init__(self, geom: dict, colors: dict):
         self.g, self.c = geom, colors
         self.W = (geom["x1"] - geom["x0"]) / 2.0            # 가로는 한 칸 건너 읽음 (부하 절반)
+        self.big = max(1.0, (geom["x1"] - geom["x0"]) / 500.48)      # 1080p보다 큰 화면이면 노트도 그만큼 많은 픽셀을 움직임
+        self.free = np.array([(r, d) for r in self.SCALES for d in self.SHIFTS])
+        self.forget()
+
+    def forget(self):
+        """배운 기어 자리를 버리고 처음부터 (게임이 써 준 버튼과 레인 수가 달랐을 때: 잘못 배운 자리로 다음 판까지 틀리지 않게)"""
+        self.known = np.array([(1.0 - 2.0 * self.INSET, 0.0), (1.0, 0.0)])       # 튜토리얼 영역 / 손으로 잡은 영역
+        self.sure = False                                   # 노트로 기어 자리를 확인했는지 (켜 있는 동안 그대로 씀)
         self.reset()
 
     def reset(self):
-        self.obs, self.prev, self.count = [], None, 0
+        self.obs, self.prev, self.count, self.kinds = [], None, 0, 0
 
-    def fit(self, x, w):
-        """왼쪽 x, 폭 w인 노트가 맞는 레인 수 (없으면 0). 노트는 레인보다 넓지 않고 늘 레인 한가운데에 있다.
-        레인 한가운데 자리가 4/5/6레인마다 달라서 자리로 가른다. 폭으로는 가르지 않는다: 동그란 노트는 레인을 다 채우지
-        않음 (GROOVE COASTER 4B는 120px 레인에 84px → 레인의 75%가 안 된다고 다 버려서 4B를 못 알아냈음)"""
-        c = x + w / 2.0 - self.INSET * self.W
-        best = (0, 0)
+    def _match(self, c, w, k, n, hyp):
+        """덩어리(가운데 c, 폭 w, 개수 k)가 기어 자리 후보마다 n레인에 맞는지 → (후보마다 맞은 수, 맞음 표, 레인 번호)"""
+        lw = hyp[:, :1] * self.W / n
+        u = (c - (0.5 + hyp[:, 1:]) * self.W) / lw + n / 2.0
+        i = np.floor(u)
+        ok = (i >= 0) & (i < n) & (np.abs(u - i - 0.5) < 0.06) & (w >= 0.5 * lw) & (w <= 1.04 * lw + 1.0)
+        return ok @ k, ok, i
+
+    def _best(self, obs, hyp):
+        """레인 수마다 가장 잘 맞는 자리 → {n: (맞은 수, 폭이 레인과 다른 정도, 나온 레인 가짓수, 자리)}"""
+        q = {}
+        for _, c, w in obs:
+            q[(c, w)] = q.get((c, w), 0) + 1
+        c, w = np.array(list(q), float).T
+        k, out = np.array(list(q.values()), float), {}
         for n in (4, 5, 6):
-            lw = (1.0 - 2.0 * self.INSET) * self.W / n
-            d = abs(c / lw - int(c / lw) - 0.5)
-            if 0.5 * lw <= w <= 1.04 * lw and d < 0.06 and (not best[1] or d * lw < best[0]):
-                best = (d * lw, n)
-        return best[1]
+            cnt, ok, i = self._match(c, w, k, n, hyp)
+            top = np.flatnonzero(cnt == cnt.max())
+            h = hyp[top].mean(axis=0)                       # 똑같이 잘 맞는 자리들의 한가운데
+            j = int(top[np.abs(hyp[top] - h).sum(axis=1).argmin()])
+            o = ok[j]
+            off = abs(float((w[o] * k[o]).sum() / k[o].sum()) / (hyp[j, 0] * self.W / n) - 0.95) if o.any() else 9.0
+            out[n] = (int(cnt[j]), off, len(set(i[j][o])), hyp[j])
+        return out
+
+    def solve(self):
+        """모은 노트로 레인 수를 정함. 다른 레인 수로도 똑같이 설명되면 정하지 않고 다음 노트를 기다림 → 레인 수 또는 None"""
+        t = self.obs[-1][0]
+        near = [o for o in self.obs if t - o[0] <= self.KEEP]
+        self.count = self.kinds = 0
+        if len(near) >= self.NEED:
+            r = self._best(near, self.known)
+            n = max(r, key=lambda x: (r[x][0], -r[x][1]))
+            a = r[n][0]
+            if a >= self.NEED and a >= self.AGREE * len(near):
+                f = None if self.sure else self._best(near, self.free)
+                # 자리가 조금 어긋난 다른 버튼일 수 있고 노트 폭은 그쪽에 더 맞음 (6B 3·6번 레인 노트만 보면 4B로 보임) → 더 봄
+                # 두 영역 약속 중 하나로 다른 버튼도 똑같이 맞는 것도 (동그란 4B 노트가 바깥 레인에만 나오면 5B로도 보임)
+                if f is None or not any(r[m][0] >= self.AGREE * a or (f[m][0] >= self.AGREE * a and f[m][1] < r[n][1])
+                                        for m in f if m != n):
+                    self.count, self.kinds = a, r[n][2]
+                    if (f is not None and f[n][0] >= 2 * self.NEED and f[n][2] >= 3
+                            and all(f[m][0] < self.AGREE * a for m in f if m != n)):
+                        self.known, self.sure = f[n][3][None, :], True      # 자리를 확인함: 다음부터는 이 자리만 봄 (부하)
+                    return n
+        if len(self.obs) >= 2 * self.NEED:
+            f = self._best(self.obs, self.free)
+            n = max(f, key=lambda x: (f[x][0], -f[x][1]))
+            a, _, kinds, h = f[n]
+            if (a >= 2 * self.NEED and a >= self.AGREE * len(self.obs) and kinds >= 3
+                    and all(f[m][0] < self.AGREE * a for m in f if m != n)):
+                self.known, self.sure, self.count, self.kinds = h[None, :], True, a, kinds
+                return n
+        return None
+
+    @property
+    def firm(self):
+        """사용자가 고른 버튼을 뒤집어도 될 만큼 확실한지: 기어 자리까지 확인했고 서로 다른 레인 셋 이상에서 넉넉히 봄"""
+        near = [o for o in self.obs if self.obs[-1][0] - o[0] <= self.KEEP]      # 동시치기 한 묶음을 여러 번 본 것만으로는 안 됨
+        return (self.sure and self.count >= 15 and self.kinds >= 3 and near[-1][0] - near[0][0] >= 800.0
+                and len({(round(c), int((t - near[0][0]) // 250)) for t, c, _ in near}) >= 8)
 
     @staticmethod
     def _boxes(m, lo, hi):
@@ -1260,7 +1397,7 @@ class LaneFinder:
         old, self.prev = self.prev, cur
         if old is None or not 0 < t - old[0] < 200.0:
             return None
-        far = 4.0 * (t - old[0]) / 3.0 + 1.0                # 노트가 그동안 내려올 수 있는 가장 먼 줄 수
+        far = 4.0 * self.big * (t - old[0]) / 3.0 + 1.0                # 노트가 그동안 내려올 수 있는 가장 먼 줄 수
 
         def fell(b, olds):
             x, y, w, h = b
@@ -1270,31 +1407,32 @@ class LaneFinder:
                     if 1 <= d <= far:
                         return True
             return False
+        more = False
         for b in cur[1]:
             if fell(b, old[1]):
-                self.obs.append((t, self.fit(b[0], b[2])))
-        while self.obs and t - self.obs[0][0] > self.KEEP:
+                self.obs.append((t, b[0] + b[2] / 2.0, b[2]))
+                more = True
+        while self.obs and t - self.obs[0][0] > self.LONG:
             self.obs.pop(0)
-        k = [0] * 7
-        for _, n in self.obs:
-            k[n] += 1
-        best = max((4, 5, 6), key=lambda n: k[n])
-        self.count = k[best]
-        if k[best] < self.NEED or k[best] < self.AGREE * len(self.obs):
+        if not self.obs:
+            self.count = 0
             return None
-        return best
+        return self.solve() if more else None
 
 
 class FastSlowText:
     """게임이 띄우는 FAST(왼쪽)/SLOW(오른쪽) 노란 글자가 '새로 나타나는 순간'을 잡는다.
     (영점 추천에서 방향을 고르는 데만 쓴다. 영점을 자동으로 바꾸지 않음)
-    글자 자리는 게임에서 완전히 고정이라 그 작은 칸 두 개만 본다. 색이 아니라 글자 모양과 닮은 정도로 확인하므로
+    글자 자리는 게임에서 완전히 고정이라 그 둘레 몇 px(NEAR)만 본다. 1px만 어긋나도 닮은 정도가 0.7로 떨어져 하나도 못 읽으므로
+    (12-29: 자동으로 맞춘 영역에서 기본 자리가 1px 어긋나 있었음) 둘레에서 가장 닮은 곳을 찾는다. 색이 아니라 글자 모양과 닮은 정도로 확인하므로
     지나가는 노란 노트를 글자로 착각하지 않는다. 글자는 나타날 때 가장 밝고 0.6초쯤에 걸쳐 어두워지므로,
-    밝기가 다시 뛰어오르는 순간이 새 글자다."""
+    밝기가 다시 뛰어오르는 순간이 새 글자다.
+    게임 설정에서 글자를 위아래로 옮길 수 있다. 아는 자리에서 아직 못 읽는 동안에는 0.1초마다 기어를 위아래로 훑어 찾는다 (seek)."""
 
     REF_W = 500.48                                  # 모양을 잰 화면의 기어 폭(px)
     # 기어 왼쪽 끝·판정선에서 글자 왼쪽 위 모서리까지 (기어 폭에 대한 비율)
-    POS = {"fast": (0.13307, 1.00004), "slow": (0.75847, 1.00004)}
+    POS = {"fast": (0.13435, 1.00004), "slow": (0.75975, 1.00004)}      # 자동으로 맞춘 영역(709.76~1210.24)에서 (777, 253), (1090, 253)
+    NEAR = 4                                        # 자리 둘레로 찾는 거리 (1080p px). 판정선 높이를 손으로 맞춘 만큼의 어긋남
     SHAPE = {"fast": ((15, 47),
         "eNpt0u9LIkEYB/Bx81QkhOuFP0J8cUjcqxCJ600scYQQRBkcUiBLiUmn0otDzJNeREQvjhDbIkS4jII9uMQOAjlk3Z19Zly7+6tu"
         "ZnfvwKPvmxme57MzD7vrL5UKLLncxgZC6PXeXiaD7LjW17NZXpWk7e0dJ6HfwGOM2nmEfBLodBSx9JqiDjBW1WwMAP9L6JlSCkBp"
@@ -1323,6 +1461,8 @@ class FastSlowText:
         self.geom = geom
         x0, W, J = geom["x0"], geom["x1"] - geom["x0"], geom["judge_y"]
         k = W / self.REF_W
+        near = max(2, int(round(self.NEAR * k)))
+        self.near, self.seen = {"fast": near, "slow": near}, {"fast": [], "slow": []}
         self.box, self.tpl = {}, {}
         for kind, ((h, w), b) in self.SHAPE.items():
             a = np.frombuffer(zlib.decompress(base64.b64decode(b)), np.uint8).reshape(h, w).astype(np.float32)
@@ -1333,6 +1473,52 @@ class FastSlowText:
             t = a - a.mean()
             self.tpl[kind] = (a, t, float((t * t).sum()))
         self.last = {"fast": (0.0, -1e9), "slow": (0.0, -1e9)}      # (밝기, 시각) 마지막으로 글자가 보였을 때
+        self.k = k
+        self.known = pos is not None                    # 자리를 확인함 → 더 훑지 않음 (저장해 둔 자리가 있으면 처음부터)
+        self.found = None                               # 새로 확인한 자리 (저장할 것): {"fast": [x, y], "slow": [x, y]} 비율
+        self._scan_t, self._cand = -1e9, None
+        f = self._f = min(1.0, 0.5 / k)                 # 훑을 때는 절반 크기로 (글자 높이 7~8px)
+        self._small = {n: cv2.resize(a, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) for n, (a, _, _) in self.tpl.items()}
+
+    def _sure(self):
+        """지금 보는 자리가 맞음: 저장할 비율로 적고 훑기를 끝냄"""
+        g = self.geom
+        W = g["x1"] - g["x0"]
+        self.known = True
+        self.found = {n: [(b[0] - g["x0"]) / W, (g["judge_y"] - b[1]) / W] for n, b in self.box.items()}
+
+    def seek(self, frame, t):
+        """아는 자리에서 글자를 못 읽은 동안, 기어 위쪽 끝에서 판정선까지 훑는다. 같은 자리에서 두 번 잇따라 보이면 거기로 옮김.
+        가로 자리는 고정이고 두 글자의 높이가 같으므로, 한쪽만 찾아도 다른 쪽을 같은 만큼 옮긴다"""
+        if self.known or t - self._scan_t < 100.0 or any(t - v[1] < 700.0 for v in self.last.values()):
+            return
+        self._scan_t, old, self._cand = t, self._cand, None
+        m, bot = int(round(12 * self.k)), int(self.geom["judge_y"])
+        for kind, (x, _, w, h) in self.box.items():
+            x0 = max(0, x - m)
+            st = frame[:bot, x0:x + w + m]
+            s = self._small[kind]
+            q = self.yellow(cv2.resize(st, None, fx=self._f, fy=self._f, interpolation=cv2.INTER_AREA))
+            if q.shape[0] < s.shape[0] or q.shape[1] < s.shape[1] or float(q.max() - q.min()) < 40.0:
+                continue
+            _, like, _, (bx, by) = cv2.minMaxLoc(cv2.matchTemplate(q, s, cv2.TM_CCOEFF_NORMED))
+            if like < 0.6:
+                continue
+            e = int(1.0 / self._f) + 2                    # 비슷한 곳이 있으면 원래 크기로 확인
+            cx, cy = max(0, int(bx / self._f) - e), max(0, int(by / self._f) - e)
+            v = self.yellow(st[cy:cy + h + 2 * e, cx:cx + w + 2 * e])
+            if v.shape[0] < h or v.shape[1] < w:
+                continue
+            _, like, _, (bx, by) = cv2.minMaxLoc(cv2.matchTemplate(v, self.tpl[kind][0], cv2.TM_CCOEFF_NORMED))
+            if like < self.LIKE or float((v[by:by + h, bx:bx + w] * self.tpl[kind][1]).sum()) < 0.3 * self.tpl[kind][2]:
+                continue
+            self._cand = (kind, x0 + cx + bx, cy + by)
+            if self._cand == old:
+                dx, dy = self._cand[1] - x, self._cand[2] - self.box[kind][1]
+                self.box = {n: (b[0] + dx, b[1] + dy, b[2], b[3]) for n, b in self.box.items()}
+                self.last = {n: (9.0, t) for n in self.last}      # 지금 떠 있는 글자는 언제 떴는지 모르므로 세지 않음
+                self._sure()
+            return
 
     @staticmethod
     def yellow(img):
@@ -1343,72 +1529,33 @@ class FastSlowText:
     def feed(self, frame, t):
         out = []
         for kind, (x, y, w, h) in self.box.items():
-            a = frame[y:y + h, x:x + w] if y >= 0 and x >= 0 else frame[:0]
-            if a.shape[:2] != (h, w):
+            r = self.near[kind]
+            x0, y0 = max(0, x - r), max(0, y - r)
+            a = frame[y0:y + h + r, x0:x + w + r]
+            if a.shape[0] < h or a.shape[1] < w:
                 continue
-            _, tp, ss = self.tpl[kind]
+            tp0, tp, ss = self.tpl[kind]
             v = self.yellow(a)
-            v -= v.mean()
-            cov = float((v * tp).sum())
-            if cov < 0.05 * ss or cov < self.LIKE * (float((v * v).sum()) * ss) ** 0.5:
+            if float(v.max() - v.min()) < 40.0:                  # 노란 것이 아예 없음 (대부분의 화면)
                 continue
-            amp = cov / ss
+            _, like, _, (bx, by) = cv2.minMaxLoc(cv2.matchTemplate(v, tp0, cv2.TM_CCOEFF_NORMED))
+            if like < self.LIKE:
+                continue
+            amp = float((v[by:by + h, bx:bx + w] * tp).sum()) / ss      # tp는 평균이 0이라 바탕 밝기는 저절로 빠짐
+            if amp < 0.05:
+                continue
             pa, pt = self.last[kind]
             if amp > 0.7 and (amp - pa > self.RISE or t - pt > 700.0):
                 out.append((kind, t))
+                if r > 1:                                    # 새 글자가 세 번 같은 곳에 떴으면 거기가 자리: 그 둘레 1px만 봄 (할 일을 줄임)
+                    self.seen[kind].append((x0 + bx, y0 + by))
+                    if self.seen[kind].count((x0 + bx, y0 + by)) >= 3:
+                        self.box[kind], self.near[kind] = (x0 + bx, y0 + by, w, h), 1
+                        self._sure()
+                elif not self.known:                         # 다시 찾으라고 했는데 아는 자리에 그대로 있음
+                    self._sure()
             self.last[kind] = (amp, t)
         return out
-
-
-class FastSlowFinder:
-    """게임 글자 자리 찾기. 100% 아닌 노트가 있었는데 글자를 하나도 못 읽은 다음 곡에서 한 번만 돈다.
-    치는 중에는 0.12초마다 화면을 한 장 복사해 두고(최근 8장), 범위 밖으로 친 순간의 그림만 남긴다.
-    모양 찾기 계산은 곡이 끝난 뒤에 한 장씩."""
-    RING, MAX, NEED = 8, 24, 3
-
-    def __init__(self, geom):
-        self.geom, self.ref = geom, FastSlowText(geom)
-        self.ring, self.keep, self.got, self.looked = [], [], {"fast": [], "slow": []}, 0
-
-    def feed(self, frame, t):
-        if len(self.keep) < self.MAX and (not self.ring or t - self.ring[-1][0] >= 120.0):
-            self.ring = self.ring[1 - self.RING:] + [(t, frame[:int(self.geom["judge_y"] * 0.9)].copy())]
-
-    def pick(self, t):
-        """t = 범위 밖으로 누른 시각: 글자가 가장 밝을 0.1초 뒤에 가까운 그림을 남긴다"""
-        if self.ring and len(self.keep) < self.MAX:
-            b = min(self.ring, key=lambda r: abs(r[0] - t - 100.0))
-            if abs(b[0] - t - 100.0) < 150.0 and all(b[0] != k[0] for k in self.keep):
-                self.keep.append(b)
-
-    def step(self):
-        """그림 한 장 살펴보기 (곡이 끝난 뒤). 다 보면 False"""
-        if not self.keep:
-            return False
-        v = FastSlowText.yellow(self.keep.pop()[1])
-        self.looked += 1
-        for kind, (a, tp, ss) in self.ref.tpl.items():
-            _, best, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(v, a, cv2.TM_CCOEFF_NORMED))
-            p = v[y:y + a.shape[0], x:x + a.shape[1]]
-            if best > FastSlowText.LIKE and float(((p - p.mean()) * tp).sum()) > 0.3 * ss:
-                self.got[kind].append((x, y))
-        return True
-
-    def result(self):
-        """찾은 자리 {"fast": [x, y], "slow": [x, y]} (비율) / False = 글자가 안 뜨는 설정인 듯 / None = 아직 모자람"""
-        g = self.geom
-        W, res = g["x1"] - g["x0"], {}
-        for kind, L in self.got.items():
-            p = max(set(L), key=L.count) if L else None
-            if p is not None and L.count(p) >= self.NEED:          # 자리가 고정이라 진짜 글자는 늘 같은 곳
-                res[kind] = [(p[0] - g["x0"]) / W, (g["judge_y"] - p[1]) / W]
-        if not res:
-            return False if self.looked >= self.MAX and not any(self.got.values()) else None
-        k0 = next(iter(res))
-        for kind, p0 in FastSlowText.POS.items():                  # 한쪽만 찾았으면 다른 쪽도 같은 만큼 옮긴 곳
-            if kind not in res:
-                res[kind] = [p0[i] + res[k0][i] - FastSlowText.POS[k0][i] for i in (0, 1)]
-        return res
 
 
 class JudgeLineWatch:
@@ -1442,7 +1589,17 @@ class JudgeLineWatch:
         self._tops = []          # 최근 몇 프레임의 '아래가 가려진 덩어리' 윗끝 {레인: [y]}
         self._gated = []         # '곡 끝' 상태에서 버려진 확실한 도달 시각 (다시 시작 감지용)
         self.good = None         # 이 곡에서 잘 보이던 판정선 (모양, 보인 수, 본 수): 새로 외운 모양이 틀렸을 때 되돌림
+        self.gone_t = None       # 잘 맞던 판정선이 사라진 때 (다시 보이면 None): 결과 화면 그림을 새 곡으로 착각하지 않게
+        self.t0 = self.shown = None      # 처음 본 시각 / 판정선이 마지막으로 보인 시각 (첫 곡 전에는 저장해 둔 모양으로 봄)
         self.start_kind = None   # 마지막 '다시 시작'의 근거: "judge"(판정선 보임) / "reopen"(도달이 꾸준히 나옴)
+
+    GONE_MS = 60000.0      # 판정선이 사라진 뒤 이 동안은 노트처럼 보이는 그림만으로 새 곡이라고 하지 않음
+
+    def gone(self, t=None):
+        """잘 맞던 판정선이 사라진 뒤 아직 안 보임 = 곡 화면이 아님 (t를 주면 사라진 지 1분 안일 때만).
+        곡을 다시 시작했으면 판정선이 보임. 기어를 바꿔 안 보이면 키 입력과 많이 맞는 것으로 알아챔 (session.check_reopen)
+        (여럿이 친 방 결과 화면의 별·왕관을 노트로 보고 새 곡이라며 방금 판을 버리던 문제, 2026-12-30)"""
+        return self.gone_t is not None and (t is None or t - self.gone_t < self.GONE_MS)
 
     def _band(self, frame):
         y0 = max(0, self.y - 2)
@@ -1512,6 +1669,13 @@ class JudgeLineWatch:
             self.tmpl = cand
             self.seen_n = self.samp_n = 0
 
+    def away(self, t):
+        """게임 플레이 화면이 아닌 것이 확실한가: 아는 판정선 모양이 1.2초 넘게 안 보이고, 곡 중도 아님 (선곡·결과 화면, 다른 창).
+        판정선 모양을 아직 모르면 늘 False"""
+        if self.playing or (self.tmpl is None and self.ref is None) or self.t0 is None:
+            return False
+        return t - (self.t0 if self.shown is None else self.shown) > 1200.0
+
     def reopen(self):
         """'곡 끝' 상태를 바깥에서 푼다: 버려진 확실한 도달이 그 레인 키 입력과 박자 맞게 겹침 = 곡을 치고 있음
         (기억한 판정선 모양이 새 곡 화면과 안 맞아 곡 시작을 못 잡던 문제). 판정선 모양은 다음 도달 때 새로 기억"""
@@ -1553,6 +1717,11 @@ class JudgeLineWatch:
         self.ref = self.tmpl
         return self.ref
 
+    def idle(self, t):
+        """이번 화면은 안 봐도 되는가: 이 곡에서 모양을 확인했고 방금(0.3초 안) 보였으면 0.05초마다만 봄. 안 보이기 시작하면 매 장 봄"""
+        return (self.sure and self.playing and self.shown is not None and 0.0 <= t - self.shown < 300.0
+                and bool(self.buf) and 0.0 <= t - self.buf[-1][0] < 50.0)
+
     def feed(self, frame, t, arrived: bool, covered: bool, gated: int = 0):
         """arrived: 이번 프레임에 확실한 도달이 있었음 / covered: 판정선 쪽으로 이어지는 노트가 보임
         gated: '곡 끝' 상태라서 버려진 이번 프레임의 확실한 도달 수"""
@@ -1583,6 +1752,12 @@ class JudgeLineWatch:
             self.good = None
             self.last_seen = t
         vis = self.visible(band)
+        if self.gone_t is not None and (vis if self.tmpl is self.ref else self.visible(band, self.ref)):
+            self.gone_t = None
+        if self.t0 is None:
+            self.t0 = t
+        if vis or (self.tmpl is None and self.visible(band, self.ref)):
+            self.shown = t
         if vis:
             self.last_seen = t
             if self.ended:
@@ -1590,7 +1765,7 @@ class JudgeLineWatch:
                 self._gated = []
                 self.start_kind = "judge"
                 ev = "start"
-        elif self.ended and gated:
+        elif self.ended and gated and not self.gone(t):
             # 기억한 판정선 모양이 안 보여도(다른 버튼 수·기어, 선곡 화면 그림을 잘못 기억한 경우) 확실한 도달이
             # 1.5초 넘게 꾸준히 나오면 곡이 시작된 것: 다시 받고, 판정선 모양은 다음 도달 때 이 곡 기준으로 새로 기억
             self._gated.append(t)
@@ -1619,6 +1794,7 @@ class JudgeLineWatch:
                 self._back()
                 if self.samp_n > 200 and self.shape_ok():
                     self.playing, self.ended, self.by_line = False, True, True
+                    self.gone_t = t if self.sure else None
                     ev = "end"
         elif not self.ended and ev is None and self.start_kind == "judge" and self.ref is not None and self.tmpl is self.ref \
                 and t - (self.last_seen or t) > 1200.0:
